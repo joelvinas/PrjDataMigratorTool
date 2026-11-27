@@ -43,6 +43,7 @@ _CONFLICT = re.compile(r"(?i)NOT_UNIQUE|already exists|must be unique|duplicate"
 DATE_FORMAT = "locale"      # the example value in the v2 reference; unverified for other values
 BULK_MAX = 100              # records per bulk request (Planning API v2 reference)
 MAX_PAGES = 100
+RECORD_PAGES = 400           # record listing: 25,000 records per record type at 100 a page is 250 pages; this stops a listing that never ends
 
 
 def _fold(text):
@@ -563,6 +564,29 @@ class PlanningTransport(object):
         ids = [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")]
         total = reply.get("totalElements")
         return ids, (total if isinstance(total, int) and not isinstance(total, bool) else len(ids))
+
+    def all_record_ids(self, record_type_id, size=100, max_pages=RECORD_PAGES):
+        """Every record ID in the record type, page by page (GET /v2/record-types/{id}/records?page=N&size=M; the page-number paging is from the saved reference and is PROVISIONAL until
+        run against a real Workfront). Only IDs are kept. Returns (sorted IDs, totalElements, complete): complete is True only when the pages held exactly totalElements distinct IDs and
+        no ID came twice, so a caller can refuse to act on a listing that does not add up (a repeated or skipped page)."""
+        if not record_type_id:
+            raise ValueError("A record type ID is needed.")
+        seen, total, repeated = set(), None, False
+        for page in range(max_pages):
+            reply = self.http.request("GET", "/v2/record-types/%s/records" % record_type_id, None, {"page": page, "size": int(size)})
+            rows = reply.get("content") if isinstance(reply, dict) else None
+            if not isinstance(rows, list):
+                raise HttpError("The record list reply has no content list, so the records were not checked.")
+            t = reply.get("totalElements")
+            if isinstance(t, int) and not isinstance(t, bool):
+                total = t
+            ids = [str(r["id"]) for r in rows if isinstance(r, dict) and r.get("id")]
+            repeated = repeated or any(i in seen for i in ids)
+            seen.update(ids)
+            if not ids or (total is not None and len(seen) >= total):
+                break
+        complete = total is not None and not repeated and len(seen) == total
+        return sorted(seen), total, complete
 
     def delete_records(self, record_type_id, ids):
         """Bulk delete, at most 100 IDs: DELETE /v2/record-types/{id}/records/bulk with {"ids": [...]}. Answers 200 (all deleted) or 207 (some failed): results[] with requestIndex.

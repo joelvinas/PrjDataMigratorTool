@@ -164,6 +164,30 @@ try:
     s, r = call("GET", "/api/emergency/status")
     check("the status carries the kind of the last job", r["job"]["kind"] == "links")
 
+    # ---- flush the table's records: the record type and fields stay, the records go, Go loads them again
+    def fbody(send, **k): return dict({"base_id": BASE, "table_id": "tC", "send": send}, **k)
+    n0 = len(fake.reqs)
+    s, r = post("/api/emergency/flush", fbody(False))
+    check("the flush preview gives this tool's counts and the record type, and sends nothing", s == 200 and r["dry_run"] and r["before"]["mapped"] == 2 and r["record_type"] and r.get("wipe") is None
+          and len(fake.reqs) == n0 and TOKEN not in json.dumps(r), (s, r))
+    rt_c = r["record_type"]
+    for label, body in (("no confirmation", {}), ("the wrong Workspace", {"confirm": conf("tC", "wsProd")})):
+        s, r = post("/api/emergency/flush", fbody(True, **body))
+        check("a flush with %s is refused and sends nothing" % label, s == 400 and "Confirm" in r["error"] and len(fake.reqs) == n0, (s, r))
+    s, r = post("/api/emergency/flush", fbody(True, stage="production", production_phrase="CREATE IN PRODUCTION", confirm=conf("tC", "wsProd")))
+    check("a flush in production needs DELETE RECORDS IN PRODUCTION", s == 400 and "DELETE RECORDS IN PRODUCTION" in r["error"] and len(fake.reqs) == n0, (s, r))
+    fields_c = list(fake.rtfields[rt_c])
+    s, r = post("/api/emergency/flush", fbody(True, confirm=conf("tC")))
+    jf = poll()
+    check("the flush runs as a job: the records are deleted, the record type and fields stay, the map is forgotten", s == 200 and r["started"] and jf and jf["kind"] == "flush" and jf["status"] == "done"
+          and jf["result"]["wipe"]["deleted"] == 2 and jf["result"]["cleared"]["mappings"] == 2 and fake.store.get(rt_c) == [] and fake.rtfields[rt_c] == fields_c and rt_c not in fake.rt_deleted
+          and TOKEN not in json.dumps(jf), (s, r, jf))
+    rts, flds = len(fake.posts("/record-types")), len(fake.posts("/fields"))
+    s, r = post("/api/emergency/start", {"base_id": BASE, "table_id": "tC", "confirm": conf("tC")})
+    jg = poll()
+    check("Go after a flush loads the records again into the same record type, creating no record type or field", jg["status"] == "done" and jg["result"]["counts"]["records_loaded"] == 2
+          and len(fake.posts("/record-types")) == rts and len(fake.posts("/fields")) == flds and len(fake.store.get(rt_c)) == 2, (jg["status"], jg.get("error"), jg["result"] and jg["result"]["counts"]))
+
     # ---- reset the table and try again (not gated by the Load a table steps)
     def rbody(send, **k): return dict({"base_id": BASE, "table_id": "tC", "send": send}, **k)
     n0 = len(fake.reqs)

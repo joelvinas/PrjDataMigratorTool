@@ -17,11 +17,15 @@ function applyGo() {
   $("btnGo").disabled = !(em.setup && em.setup.configured && baseNow() && tableNow() && stageNow()) || busy;
   $("stageSel").disabled = busy;
   $("btnReset").disabled = $("btnGo").disabled;
+  $("btnFlush").disabled = $("btnGo").disabled || !selectedLoaded();
   $("btnForget").disabled = busy;
   $("btnLinksCheck").disabled = $("btnGo").disabled;
   $("btnLinks").disabled = $("btnGo").disabled || !(em.revisit && em.revisit.in_planning);
   $("btnCancel").hidden = !busy;
 }
+
+/* Flush records needs a record type in Planning for the chosen table (a table never run has nothing to flush) */
+const selectedLoaded = () => { const t = ((em.setup && em.setup.tables) || []).find((x) => x.table_id === tableNow()); return !!(t && t.loaded); };
 
 const STATE_NAME = { new: "not run yet", done: "done", again: "another pass needed" };
 function renderOrder(tables) {
@@ -184,10 +188,12 @@ function renderJob(j) {
   em.job = j;
   const p = j.progress || {};
   $("progress").textContent = j.status === "running"
-    ? ({ fields: "Creating fields", records: "Loading records", links: "Setting links", reread: "Reading the table from Airtable" }[p.phase] || "Working") + (p.total ? ": " + fmt(p.done || 0) + " of " + fmt(p.total) : "") + (p.item && p.phase === "fields" ? " (" + p.item + ")" : "") : "";
+    ? (p.phase === "flush" ? "Deleting records: " + fmt(p.deleted || 0) + " deleted" + (p.failed ? ", " + fmt(p.failed) + " refused" : "")
+      : ({ fields: "Creating fields", records: "Loading records", links: "Setting links", reread: "Reading the table from Airtable", check: "Checking the records already in Planning" }[p.phase] || "Working") + (p.total ? ": " + fmt(p.done || 0) + " of " + fmt(p.total) : "") + (p.item && p.phase === "fields" ? " (" + p.item + ")" : "")) : "";
   if (j.status !== "running") {
     stopTimer();
-    if (j.kind === "links") { $("resultCard").hidden = true; renderLinksResult(j); } else { $("linksResultCard").hidden = true; renderResult(j); }
+    if (j.kind === "flush") { $("resultCard").hidden = true; $("linksResultCard").hidden = true; showFlush(j); }
+    else if (j.kind === "links") { $("resultCard").hidden = true; renderLinksResult(j); } else { $("linksResultCard").hidden = true; renderResult(j); }
     loadLinks().catch(() => {});
     refreshPicker().catch(() => {});
   }
@@ -263,6 +269,36 @@ async function resetTable() {
   showReset(await api("POST", "/api/emergency/reset", resetBody(true, phrase)));
 }
 
+/* ---------- flush: delete the table's records in Planning, keep the record type and fields, forget the record map, reopen the links that pointed at them ---------- */
+const reopenedText = (list) => (list || []).length ? " The links pass must set the links again for " + list.map((x) => fmt(x.reopened) + " record(s) in " + x.name + (x.note ? " (" + x.note + ")" : "")).join(", ") + "." : "";
+
+function showFlush(j) {
+  if (j.status === "failed") { setMsg("resetMsg", "Flush records failed: " + (j.error || "no reason given"), "err"); return; }
+  const r = j.result || {}, w = r.wipe || {};
+  const head = "Deleted " + fmt(w.deleted || 0) + " record(s) in Workfront" + (w.failed ? "; " + fmt(w.failed) + " refused (" + Object.keys(w.reasons || {}).sort().map((k) => k + " x " + fmt(w.reasons[k])).join(", ") + ")" : "") + (j.status === "cancelled" ? "; stopped before the end" : "") + ". ";
+  if (r.cleared) {
+    setMsg("resetMsg", head + "The record type is empty, so this tool forgot " + fmt(r.cleared.mappings) + " record ID(s) and " + fmt(r.cleared.markers) + " marker(s). The record type and its fields were kept. Press Go to load the records again." + reopenedText(r.reopened), "ok");
+    return;
+  }
+  const rc = r.reconcile;
+  setMsg("resetMsg", head + (rc ? (rc.note ? rc.note : "Planning still lists " + fmt(rc.in_planning) + " record(s); this tool forgot only the " + fmt(rc.missing) + " that are gone. Press Flush records again for the rest, or Go to load the gone ones again.")
+    : (r.note || "Nothing was forgotten.")) + reopenedText(r.reopened), w.failed || j.status === "cancelled" ? "err" : "ok");
+}
+
+async function flushTable() {
+  showGlobalError(""); setMsg("resetMsg", "", ""); $("forgetRow").hidden = true;
+  const peek = await api("POST", "/api/emergency/flush", resetBody(false));        // this tool's own counts: nothing is sent
+  const b = peek.before;
+  const inb = (peek.inbound || []).length ? "\n\nLink fields of other tables point at this one (" + peek.inbound.map((x) => x.name + " x " + fmt(x.fields)).join(", ") + "): their records that link to a flushed record are marked for the links pass again." : "";
+  if (!window.confirm("Flush the records of \"" + tableLabel() + "\" in the " + stageLabel() + " Workspace " + wsNow() + "?\n\nThis DELETES EVERY RECORD of record type " + peek.record_type + " in Workfront Planning (this tool mapped " + fmt(b.mapped) + " of them) and forgets the record IDs. The record type and its fields are kept. This cannot be undone; press Go afterwards to load the records again." + inb)) return;
+  const phrase = productionPhrase(stageNow(), em.setup.reset_phrase, "flush");
+  if (phrase === null) return;
+  $("resultCard").hidden = true; $("linksResultCard").hidden = true;
+  await api("POST", "/api/emergency/flush", resetBody(true, phrase));
+  await follow();
+  if (!em.timer && em.job && em.job.status === "running") em.timer = setInterval(() => poll().catch((e) => { stopTimer(); showGlobalError(e.message); }), 1500);
+}
+
 async function forgetTable() {
   if (!window.confirm("Forget every ID this tool holds for \"" + tableLabel() + "\" in the " + stageLabel() + " Workspace " + wsNow() + "?\n\nNothing is sent to Workfront. A record type still there will cause a name clash on the next Go.")) return;
   const phrase = productionPhrase(stageNow(), em.setup.reset_phrase, "forget");
@@ -287,6 +323,7 @@ startPage("emergency", { afterConnect }, () => {
   $("btnLinksCheck").addEventListener("click", guarded(() => runLinks(false)));
   $("btnLinks").addEventListener("click", guarded(() => runLinks(true)));
   $("btnReset").addEventListener("click", guarded(resetTable));
+  $("btnFlush").addEventListener("click", guarded(flushTable));
   $("btnForget").addEventListener("click", guarded(forgetTable));
   $("btnCancel").addEventListener("click", guarded(async () => { await api("POST", "/api/emergency/cancel", {}); $("progress").textContent = "Stopping after the current item..."; }));
 });

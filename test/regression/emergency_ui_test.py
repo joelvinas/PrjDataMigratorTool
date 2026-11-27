@@ -55,6 +55,7 @@ try:
         check("Go stays closed until a table is chosen", pg.is_disabled("#btnGo"))
         pg.select_option("#tableSel", "tC")
         check("Go opens once a base and a table are chosen", pg.is_enabled("#btnGo"))
+        check("Flush records stays closed for a table that is not in Planning yet", pg.is_disabled("#btnFlush"))
         pg.click("#btnGo")
         check("the confirmation names the table and the Workspace, and Cancel sends nothing", len(dialogs) == 1 and "Notes" in dialogs[0] and "tC" in dialogs[0] and "wsDev" in dialogs[0] and not starts() and fake.reqs == [], dialogs)
 
@@ -100,6 +101,22 @@ try:
         check("opened, it lists the tables in that order with their state, the table they wait for and why", "another pass needed" in pg.inner_text("#orderGrid") and "Notes" in pg.inner_text("#orderGrid") and "reference field" in pg.inner_text("#orderGrid"), pg.inner_text("#orderGrid"))
         pg.click("#orderBox summary")
         pg.select_option("#tableSel", "tC")
+        # ---- flush: asks first with the counts, then deletes the records only and says how to load them again
+        check("Flush records is open for a table that is in Planning", pg.is_enabled("#btnFlush"))
+        n_before = len(fake.reqs)
+        answer["accept"] = False; dialogs.clear()
+        pg.click("#btnFlush"); pg.wait_for_timeout(500)
+        check("the flush confirmation names the table, the Workspace and the record type, says the fields are kept, and Cancel sends nothing to Workfront", len(dialogs) == 1 and "Notes" in dialogs[0]
+              and "wsDev" in dialogs[0] and "DELETES EVERY RECORD" in dialogs[0] and "fields are kept" in dialogs[0] and len(fake.reqs) == n_before, dialogs)
+        answer["accept"] = True; dialogs.clear()
+        pg.click("#btnFlush")
+        pg.wait_for_function("document.getElementById('resetMsg').textContent.includes('Press Go to load the records again')", timeout=30000)
+        check("the flush says how many records were deleted and that the record type and fields were kept", "Deleted 2 record(s)" in pg.inner_text("#resetMsg") and "fields were kept" in pg.inner_text("#resetMsg")
+              and not fake.rt_deleted and TOKEN not in pg.content(), pg.inner_text("#resetMsg"))
+        pg.click("#btnGo")
+        pg.wait_for_function("!document.getElementById('resultCard').hidden && document.getElementById('countGrid').textContent.includes('Records loaded')", timeout=30000)
+        rows = {r[0]: r[1] for r in pg.eval_on_selector_all("#countGrid tbody tr", "trs => trs.map(t => [t.cells[0].textContent, t.cells[1].textContent])")}
+        check("Go after the flush loads the records again", rows.get("Records loaded") == "2", rows)
         # ---- reset: Workfront refuses first, then the person forgets the IDs; then Go again
         check("Reset table is open with a base and a table, and the forget choice is hidden", pg.is_enabled("#btnReset") and not pg.is_visible("#forgetRow"))
         n_before = len(fake.reqs)
