@@ -1051,6 +1051,97 @@ CREATE TABLE rekey_decisions (
     UNIQUE (run_id, table_id)
 );
 CREATE INDEX idx_rekey_decisions_table ON rekey_decisions(base_id, table_id, decided_at);
+
+-- 27. The action log of the Run everything orchestrator (migration 031): the runs (written at start), their events, every step with its outcome class and input fingerprint, and a
+-- person's requests to try one step again. Only ever added to. IDs, counts, hashes, classes, error codes and short scrubbed text: no record value, no file name, no credential.
+CREATE TABLE orchestrator_runs (
+    run_id TEXT NOT NULL PRIMARY KEY,      -- R<UTC start as yyyymmddThhmmssZ>
+    run_at TIMESTAMP NOT NULL,             -- when the run started (UTC)
+    base_id TEXT NOT NULL,
+    environment TEXT NOT NULL CHECK(environment IN ('dev', 'uat', 'production')),   -- the Planning stage
+    workspace_key TEXT NOT NULL,           -- the Planning Workspace ID
+    resumed_from_run_id TEXT,              -- Resume only: the run this one continues (its finished steps are not repeated)
+    round_cap INTEGER NOT NULL,            -- the constant in force for this run (5 today)
+    ignore_memory INTEGER NOT NULL DEFAULT 0 CHECK(ignore_memory IN (0, 1)),       -- 1: "Ignore failure memory" was ticked, every step ran once
+    actor_name TEXT NOT NULL,              -- who pressed Go, as entered on the page (the app has no logins)
+    actor_initials TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_orchestrator_runs_ws ON orchestrator_runs(environment, workspace_key, run_at);
+
+CREATE TABLE orchestrator_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    event TEXT NOT NULL CHECK(event IN ('run_started', 'round_started', 'phase_started', 'phase_finished', 'round_finished', 'cancel_requested', 'run_ended')),
+    at TIMESTAMP NOT NULL,                 -- when it happened (UTC)
+    round INTEGER,                         -- round and phase events
+    phase TEXT CHECK(phase IS NULL OR phase IN ('A', 'B')),                       -- phase events
+    seconds REAL,                          -- *_finished and run_ended: the duration, from a monotonic clock (never the wall clock)
+    status TEXT CHECK(status IS NULL OR status IN ('converged', 'stopped_no_progress', 'round_cap', 'cancelled', 'failed', 'stale', 'ended_by_person')),   -- run_ended only
+    progress INTEGER CHECK(progress IS NULL OR progress IN (0, 1)),               -- round_finished: 1 when the round loaded, linked, created or finished anything new
+    rounds_run INTEGER,                    -- run_ended: the totals
+    tables_done INTEGER,
+    tables_not_done INTEGER,
+    steps_run INTEGER,
+    steps_skipped INTEGER,
+    actor_name TEXT,                       -- cancel_requested and ended_by_person: who
+    actor_initials TEXT,
+    detail TEXT,                           -- short scrubbed text (the reason a person gave, the failure of a failed run); at most 500 characters
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (run_id) REFERENCES orchestrator_runs(run_id)
+);
+CREATE INDEX idx_orchestrator_events_run ON orchestrator_events(run_id, event_id);
+
+CREATE TABLE orchestrator_steps (
+    step_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    base_id TEXT NOT NULL,
+    environment TEXT NOT NULL CHECK(environment IN ('dev', 'uat', 'production')),  -- here as well as on the run, for the bypass index
+    workspace_key TEXT NOT NULL,
+    round INTEGER NOT NULL CHECK(round >= 1),
+    phase TEXT NOT NULL CHECK(phase IN ('A', 'B')),                                -- A: run_table (record type, fields, records); B: run_links
+    table_id TEXT NOT NULL,                -- the Airtable table
+    action TEXT NOT NULL CHECK(action IN ('run_table', 'run_links')),
+    started_at TIMESTAMP NOT NULL,         -- UTC
+    finished_at TIMESTAMP,                 -- UTC
+    seconds REAL,                          -- from a monotonic clock
+    outcome_class TEXT NOT NULL CHECK(outcome_class IN ('done', 'transient', 'waiting', 'partial', 'needs_decision', 'data', 'structural', 'cancelled', 'skipped')),
+    fingerprint TEXT NOT NULL,             -- SHA-256 (hex) over the named components below
+    fingerprint_parts_json TEXT NOT NULL,  -- JSON object, sorted keys: component name -> hash or count (never a value)
+    calls INTEGER NOT NULL DEFAULT 0,      -- Workfront calls the step made
+    calls_failed INTEGER NOT NULL DEFAULT 0,
+    records_done INTEGER NOT NULL DEFAULT 0,
+    records_waiting INTEGER NOT NULL DEFAULT 0,
+    records_failed INTEGER NOT NULL DEFAULT 0,
+    links_set INTEGER NOT NULL DEFAULT 0,
+    links_waiting INTEGER NOT NULL DEFAULT 0,
+    references_created INTEGER NOT NULL DEFAULT 0,
+    error_codes TEXT,                      -- comma list of error codes only (HTTP statuses and Planning codes), sorted
+    detail TEXT,                           -- short scrubbed text: the causes, field and table names and counts only (at most 500 characters)
+    skipped_because_run_id TEXT,           -- 'skipped' only: the run whose failure had the same fingerprint
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (run_id) REFERENCES orchestrator_runs(run_id)
+);
+CREATE INDEX idx_orchestrator_steps_bypass ON orchestrator_steps(environment, workspace_key, table_id, action, step_id);
+CREATE INDEX idx_orchestrator_steps_run ON orchestrator_steps(run_id, step_id);
+
+-- A person's "try this step again": the fix was made where the fingerprint cannot see it (a clashing name removed in Planning, a reference field deleted by hand). The latest
+-- request for a stage, Workspace, table and action is one component of that step's fingerprint, so a new request changes the fingerprint and the step runs once more. Narrower than
+-- "Ignore failure memory", which reruns every step. Who, when and why are kept (a human decision, CLAUDE.md).
+CREATE TABLE orchestrator_retry_requests (
+    request_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    requested_at TIMESTAMP NOT NULL,       -- UTC
+    base_id TEXT NOT NULL,
+    environment TEXT NOT NULL CHECK(environment IN ('dev', 'uat', 'production')),
+    workspace_key TEXT NOT NULL,
+    table_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('run_table', 'run_links')),
+    actor_name TEXT NOT NULL,
+    actor_initials TEXT NOT NULL,
+    reason TEXT NOT NULL,                  -- what the person fixed (scrubbed, at most 500 characters)
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_orchestrator_retry_step ON orchestrator_retry_requests(environment, workspace_key, table_id, action, request_id);
 '''
 
 
