@@ -18,6 +18,18 @@ Stage 4 takes the approved names, the scope and target decisions, the consolidat
 
 A browser page runs the same steps as `loader.py` for ONE table: check the plan, create the record type and fields, load the records, set the links, verify the counts, and reset (see the README). The shared code is `src/tableload.py`; the server (`/api/loadtable/...`) adds the gates, the confirmation (table, stage and Workspace ID) and a background job with progress and cancel. **Rehearsal order:** check, structure (dry run, send), records (file check, dry run, send), then the same for each table its links point to, then links, then verify; reset only to start a table over. Stages are defined by the user in `config.json` (`workfront.planning`: one block per stage, each with `base_url`, `bearer_token`, `workspace_id`); the page proves the chosen stage with one read of its Workspace and shows the name. Unverified: the Workspace read (`GET /v2/workspaces/{id}`, its `name` property), Verify's Workfront count (`totalElements` from the list route) and the reset's list and delete routes come from the reference, not from a call.
 
+## Run everything (`/runall`, built 28 November 2026; tested against a fake Workfront only)
+
+One button that takes every in-scope table into the Workspace of a Planning stage and converges on the best state it can reach, unattended. It reuses Git-R-Done's two steps and adds no write path.
+
+**Why rounds and phases, not one load order.** Git-R-Done's Go (`emergency.run_table`) creates a record type, its non-link fields and its records and skips links, so nothing in it depends on another table. Only two things do: a reference field needs the target's record type, and a link needs the target's record. A single linear order cannot satisfy cycles, self-links or hub tables, so the orchestrator runs **phase A** (Go for every table that is not done) and only then **phase B** (the links pass for every table with link fields), in rounds. Later rounds run only what was transient, waiting or partial, or whose inputs changed. At most 5 rounds (a constant); a round with no progress ends the run.
+
+**Classes, not blind repeats.** Each step ends in one class from deterministic code: done, transient, waiting, partial, needs_decision, data, structural or cancelled. Some yellows cannot turn green by repeating (a link to an out-of-scope table, an undecided pair, the 30-reference-field cap, a refused field). Those steps are remembered with an input fingerprint (counts and hashes only) and skipped until something they depend on changes, or until a person presses Try again or ticks Ignore failure memory. A 409 is judged by context: a name clash on a create (a person decides), a write conflict on records and links (tried again).
+
+**The action log** is migration 031 (`orchestrator_runs`, `orchestrator_events`, `orchestrator_steps`, `orchestrator_retry_requests`), append-only. Timing per step, phase, round and run comes from a monotonic clock, so the owner can flush everything, rerun and read the real time to process (the report's "time to converge"). The known-good sequence is derived from the steps each time, so a later run (the production version, later) can start from it.
+
+**Not built yet:** the production stage (refused with a plain message), adding a run to the `/reports` bundle, and a replay that starts a new Workspace from a saved plan. **Provisional, through the existing code:** the 500 connections per field, the bulk link reply keys and the record list paging.
+
 ## What is built (4a)
 
 Run it read-only against the database. Nothing is sent anywhere.
