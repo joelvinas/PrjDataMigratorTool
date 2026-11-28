@@ -28,7 +28,7 @@ One button that takes every in-scope table into the Workspace of a Planning stag
 
 **The action log** is migration 031 (`orchestrator_runs`, `orchestrator_events`, `orchestrator_steps`, `orchestrator_retry_requests`), append-only. Timing per step, phase, round and run comes from a monotonic clock, so the owner can flush everything, rerun and read the real time to process (the report's "time to converge"). The known-good sequence is derived from the steps each time, so a later run (the production version, later) can start from it.
 
-**Not built yet:** the production stage (refused with a plain message), adding a run to the `/reports` bundle, and a replay that starts a new Workspace from a saved plan. **Provisional, through the existing code:** the 500 connections per field, the bulk link reply keys and the record list paging.
+Migration reports (`/reports`) shows the latest run and the steps not done, and its zip carries the runs, the steps and the latest report. **Not built yet:** the production stage (refused with a plain message), and a replay that starts a new Workspace from a saved plan. **Provisional, through the existing code:** the 500 connections per field, the bulk link reply keys and the record list paging.
 
 ## What is built (4a)
 

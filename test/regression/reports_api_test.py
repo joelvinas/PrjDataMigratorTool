@@ -68,6 +68,7 @@ try:
           s == 200 and heads.get("Content-Type", "").startswith("text/html") and "Content-Disposition" not in heads and "wsDev" in page and BASE in page
           and "Customers" in page and "Notes" in page and "Base to Workspace" in page and "Table to record type" in page, (s, heads))
     check("the overview says which tables were not loaded", "Not loaded" in page and "Orders" in page and "Pending" in page)
+    check("before any Run everything run the overview says none is recorded", "5. Run everything" in page and "No Run everything run is recorded for this Workspace" in page)
     s, data, heads = call("GET", "/api/reports/overview.html?stage=dev&workspace_id=wsDev&download=1", raw=True)
     check("the overview downloads with a file name", s == 200 and 'filename="Migration-Reports_dev_wsDev_' in heads.get("Content-Disposition", ""), heads)
 
@@ -120,7 +121,38 @@ try:
     same = [n for n in names if n.startswith(("3_", "4_"))]
     check("deterministic: a second build gives the same maps and type files", all(z.read(n) == z2.read(n) for n in same))
 
-    everything = data.decode("latin-1") + "".join(z.read(n).decode("utf-8", "replace") for n in names) + page
+    # ---- Run everything: once a run is recorded, the overview shows it and the bundle adds its runs, its steps and its report
+    s, r = post("/api/runall/start", {"base_id": BASE, "stage": "dev", "workspace_id": "wsDev", "actor_name": "Test Person", "actor_initials": "TP"})
+    end = time.time() + 60
+    while time.time() < end:
+        j = call("GET", "/api/runall/status")[1].get("job")
+        if j and j["status"] in ("done", "cancelled", "failed"):
+            break
+        time.sleep(0.05)
+    check("a Run everything run finishes on the same Workspace", s == 200 and j and j["status"] == "done" and j["file"], (s, r, j and j.get("error")))
+    rid = j["result"]["run_id"]
+    s, d3, _h = call("GET", "/api/reports/overview.html?stage=dev&workspace_id=wsDev", raw=True)
+    page3 = d3.decode("utf-8")
+    check("the overview names the latest run, who ran it and how it ended", rid in page3 and "Test Person" in page3 and j["result"]["status"].replace("_", " ") in page3, page3[page3.find("5. Run everything"):][:600])
+    check("the overview lists the steps that are not done, most severe first (the fake has no bulk link route, so the links end structural)", "Steps not done" in page3 and "Links pass" in page3
+          and "structural" in page3 and page3.index("needs decision") < page3.index("structural"), page3[page3.find("Steps not done"):][:800])
+    s, d4, _h = call("GET", "/api/reports/bundle.zip?stage=dev&workspace_id=wsDev", raw=True)
+    z4 = zipfile.ZipFile(io.BytesIO(d4))
+    n4 = z4.namelist()
+    check("the bundle adds the Run everything runs, steps and the latest report after the type mapping", len(n4) == len(want) + 3 and all(n.startswith(w) for n, w in zip(n4, want)) and n4[len(want):] ==
+          ["5_Run_everything/run_everything_runs.csv", "5_Run_everything/run_everything_steps.csv", "5_Run_everything/%s_%s_report.mhtml" % (BASE, rid)], n4)
+    check("the report in the bundle is the run's own report file", z4.read(n4[-1]) == call("GET", "/api/runall/report?file=" + j["file"], raw=True)[1])
+    runs = rows(z4, "5_Run_everything/run_everything_runs.csv")
+    steps = rows(z4, "5_Run_everything/run_everything_steps.csv")
+    check("the runs CSV has the run with its status and counts", [x["run_id"] for x in runs] == [rid] and runs[0]["status"] == j["result"]["status"] and runs[0]["actor_initials"] == "TP", runs)
+    check("the steps CSV has every step of the run with its class and table name", len(steps) == len(j["result"]["steps"]) and all(x["run_id"] == rid and x["outcome_class"] and x["table_name"] for x in steps), steps[:2])
+    ov4 = z4.read("00_Overview.html").decode("utf-8")
+    check("the overview in the zip lists the Run everything files", all(n in ov4 for n in n4[len(names):]))
+    names = n4
+    z = z4
+    page = page + page3
+
+    everything = data.decode("latin-1") + d4.decode("latin-1") + "".join(z.read(n).decode("utf-8", "replace") for n in names) + page
     check("no record value is in any file", "SECRETVALUE" not in everything)
     check("the Workfront token is in no file", TOKEN not in everything)
     s, data, _h = call("GET", "/reports", raw=True)

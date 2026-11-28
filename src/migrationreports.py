@@ -3,7 +3,8 @@
 
 A report covers one Planning stage (dev, uat or production) and one Workspace ID, because the ID map (load_id_map, target_mappings, record_pass_markers) is kept per stage and Workspace.
 Everything comes from the database and, for the implemented Planning type of a field, from the field CSV a Git-R-Done run wrote to out/emergency/ (the database keeps the type it
-tried, not the one it ended with). Nothing here calls Workfront or Airtable, so the Workspace is shown by its ID only (its name is not stored).
+tried, not the one it ended with). When the Workspace has Run everything runs (the action log of migration 031), the overview says how the latest one ended and which steps are not
+done, and the bundle adds the runs and steps as CSV and the latest run's report from out/orchestrator/. Nothing here calls Workfront or Airtable, so the Workspace is shown by its ID only (its name is not stored).
 
 Rules kept (CLAUDE.md): the files hold names, IDs, types, statuses and counts, never a record value (record IDs are IDs, not values). Every text passes the caller's redact() on
 the way out. Deterministic: every list is sorted; the only thing that changes between two builds of the same database is the generation time.
@@ -49,7 +50,17 @@ FILE_NOTES = (
     ("3_Maps/record_record_map.csv", "Each Airtable record ID and the Planning record ID it became."),
     ("4_Field_types/field_type_mapping.csv", "Per field: the Airtable type, the default and planned Planning and Core types, and the Planning type used."),
     ("4_Field_types/field_type_summary.csv", "How many fields of each Airtable type became each Planning type."),
+    ("5_Run_everything/run_everything_runs.csv", "Every Run everything run on this Workspace: who started it, how it ended, rounds, time and tables done."),
+    ("5_Run_everything/run_everything_steps.csv", "Every step of those runs: table, step, round, phase, outcome class, time, calls, counts and error codes."),
+    ("5_Run_everything/*_report.mhtml", "The report of the latest Run everything run (open it in Edge or Chrome)."),
 )
+RUNALL_TABLES = ("orchestrator_runs", "orchestrator_events", "orchestrator_steps")
+RUNALL_RUN_COLUMNS = ["run_id", "run_at", "base_id", "resumed_from_run_id", "actor_name", "actor_initials", "ignore_memory", "status", "rounds_run", "round_cap", "seconds",
+                      "tables_done", "tables_not_done", "steps_run", "steps_skipped", "last_event_at"]
+RUNALL_STEP_COLUMNS = ["run_id", "step_id", "round", "phase", "table_id", "table_name", "action", "outcome_class", "started_at", "finished_at", "seconds", "calls", "calls_failed",
+                       "records_done", "records_waiting", "records_failed", "links_set", "links_waiting", "references_created", "error_codes", "detail", "skipped_because_run_id"]
+RUNALL_SEVERITY = ("needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled")
+RUNALL_ACTION = {"run_table": "Go (record type, fields, records)", "run_links": "Links pass"}
 
 
 def _has(conn, name):
@@ -122,6 +133,58 @@ def _skip_reason(ftype, abandoned, outcome):
     if outcome == "skipped":
         return "not created: held back or skipped (see the Git-R-Done field report)"
     return "not created: no Git-R-Done result for this field"
+
+
+def _rows(conn, sql, args=()):
+    cur = conn.execute(sql, args)
+    cols = [d[0] for d in cur.description]
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def runall_facts(conn, stage, ws, table_names):
+    """The Run everything runs and steps of one stage and Workspace, from the action log (migration 031). {available, runs (oldest first), steps, open, latest}. `open` is every
+    step whose LATEST outcome on this Workspace is not done (a skip counts as the failure it repeats), sorted by severity then table name. Names, counts, classes and codes only."""
+    out = {"available": all(_has(conn, t) for t in RUNALL_TABLES), "runs": [], "steps": [], "open": [], "latest": None}
+    if not out["available"]:
+        return out
+    for r in _rows(conn, "SELECT * FROM orchestrator_runs WHERE environment=? AND workspace_key=? ORDER BY run_at, run_id", (stage, ws)):
+        ev = _rows(conn, "SELECT * FROM orchestrator_events WHERE run_id=? ORDER BY event_id", (r["run_id"],))
+        end = next((e for e in reversed(ev) if e["event"] == "run_ended"), None) or {}
+        out["runs"].append({"run_id": r["run_id"], "run_at": r["run_at"], "base_id": r["base_id"], "resumed_from_run_id": r["resumed_from_run_id"], "actor_name": r["actor_name"],
+                            "actor_initials": r["actor_initials"], "ignore_memory": r["ignore_memory"], "status": end.get("status") or "unfinished", "rounds_run": end.get("rounds_run"),
+                            "round_cap": r["round_cap"], "seconds": end.get("seconds"), "tables_done": end.get("tables_done"), "tables_not_done": end.get("tables_not_done"),
+                            "steps_run": end.get("steps_run"), "steps_skipped": end.get("steps_skipped"), "last_event_at": ev[-1]["at"] if ev else r["run_at"]})
+    if not out["runs"]:
+        return out
+    out["latest"] = out["runs"][-1]
+    last = {}
+    for s in _rows(conn, "SELECT * FROM orchestrator_steps WHERE environment=? AND workspace_key=? ORDER BY step_id", (stage, ws)):
+        s["table_name"] = table_names.get(s["table_id"], s["table_id"])
+        out["steps"].append({c: s.get(c) for c in RUNALL_STEP_COLUMNS})
+        if s["outcome_class"] != "skipped":
+            last[(s["table_id"], s["action"])] = s
+    for (t, a), s in last.items():
+        if s["outcome_class"] != "done":
+            out["open"].append({"table_id": t, "table_name": s["table_name"], "action": a, "outcome_class": s["outcome_class"], "run_id": s["run_id"], "detail": s["detail"] or ""})
+    rank = {c: i for i, c in enumerate(RUNALL_SEVERITY)}
+    out["open"].sort(key=lambda x: (rank.get(x["outcome_class"], len(rank)), x["table_name"].lower(), x["table_id"], x["action"]))
+    return out
+
+
+def runall_files(facts, redact=lambda t: t, report_dir=None):
+    """[(path inside the zip, bytes)] of the Run everything part: nothing when the Workspace has no run. The latest run's report is added when its file is still in report_dir."""
+    ra = facts.get("runall") or {}
+    if not ra.get("runs"):
+        return []
+    out = [("5_Run_everything/run_everything_runs.csv", csv_bytes(RUNALL_RUN_COLUMNS, ra["runs"], redact)),
+           ("5_Run_everything/run_everything_steps.csv", csv_bytes(RUNALL_STEP_COLUMNS, ra["steps"], redact))]
+    latest = ra["latest"]
+    safe = lambda x: re.sub(r"[^A-Za-z0-9_-]", "", str(x or ""))
+    name = "%s_%s_report.mhtml" % (safe(latest["base_id"]), safe(latest["run_id"]))
+    if report_dir and os.path.isfile(os.path.join(report_dir, name)):
+        with open(os.path.join(report_dir, name), "rb") as f:
+            out.append(("5_Run_everything/" + name, f.read()))
+    return out
 
 
 def collect(conn, stage, workspace_id, base_names=None, runs_dir=None):
@@ -295,7 +358,7 @@ def collect(conn, stage, workspace_id, base_names=None, runs_dir=None):
         summary[k] = summary.get(k, 0) + 1
     type_summary = [{"airtable_type": k[0], "implemented_planning_type": k[1], "result": k[2], "fields": n} for k, n in sorted(summary.items(), key=lambda kv: (kv[0][0].lower(), kv[0][1], kv[0][2]))]
     return {"stage": stage, "workspace_id": ws, "bases": base_rows, "tables": table_rows, "fields": field_rows, "records": record_rows, "types": type_rows, "type_summary": type_summary,
-            "reports_found": sum(1 for v in run_types.values() if v), "runs": len(runs)}
+            "reports_found": sum(1 for v in run_types.values() if v), "runs": len(runs), "runall": runall_facts(conn, stage, ws, tnames)}
 
 
 # ------------------------------------------------------------------ CSV
@@ -442,8 +505,29 @@ def overview_html(facts, css, generated_at, db_name="", files=(), redact=lambda 
     h.append("<p>Not mapped: the records Airtable reported (or registered, when more) that have no Planning record ID. The links pass counts only tables with link fields; "
              "a table without links never needs it.</p>")
 
+    ra = facts.get("runall") or {}
+    h.append("<h2>5. Run everything</h2>")
+    if not ra.get("available"):
+        h.append("<p>This database has no Run everything log (migration 031), so no run can be shown.</p>")
+    elif not ra.get("runs"):
+        h.append("<p>No Run everything run is recorded for this Workspace.</p>")
+    else:
+        lt = ra["latest"]
+        h.append("<p>%d run(s) on this Workspace. The latest, <code>%s</code>, was started %s UTC by %s (%s)%s and ended <strong>%s</strong>: %s round(s), %s seconds, %s table(s) done "
+                 "and %s not done. Its report and every step are in <code>5_Run_everything/</code>.</p>"
+                 % (len(ra["runs"]), _e(lt["run_id"]), _e(lt["run_at"]), _e(lt["actor_name"]), _e(lt["actor_initials"]),
+                    (", resuming " + _code(lt["resumed_from_run_id"])) if lt["resumed_from_run_id"] else "", _e(lt["status"].replace("_", " ")), _n(lt["rounds_run"]),
+                    _e(lt["seconds"]), _n(lt["tables_done"]), _n(lt["tables_not_done"])))
+        if ra["open"]:
+            h.append("<h3>Steps not done</h3><p>The latest outcome of each step that is not done on this Workspace, most severe first. A step that ended needs decision, data or "
+                     "structural is skipped by the next run until its inputs change.</p>")
+            h.append(_table(["Table", "Step", "Class", "Last run", "Cause"], [[_td(_e(x["table_name"])), _td(_e(RUNALL_ACTION.get(x["action"], x["action"]))),
+                                                                            _td(_e(x["outcome_class"].replace("_", " ")), "gap"), _td(_code(x["run_id"])), _td(_e(x["detail"]))] for x in ra["open"]]))
+        else:
+            h.append('<p class="ok">Every step that ran on this Workspace is done.</p>')
+
     if files:
-        h.append("<h2>5. What is in this bundle</h2>")
+        h.append("<h2>6. What is in this bundle</h2>")
         h.append(_table(["File", "What it is"], [[_td(_code(p)), _td(_e(n))] for p, n in files]))
     h.append("</main></body></html>")
     return redact("".join(h))
