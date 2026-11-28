@@ -78,8 +78,14 @@ try:
         pg.click("#btnGo")
         check("the confirmation names the stage and the Workspace, and Cancel sends nothing", len(dialogs) == 1 and "wsDev" in dialogs[0] and "dev" in dialogs[0] and not starts() and len(fake.reqs) == 1, dialogs)
         answer["accept"] = True
+        fake.delay = 0.3                                       # slow the record creates so the live table can be seen while the run goes
         pg.click("#btnGo")
+        pg.wait_for_function("document.querySelectorAll('#liveGrid tbody tr').length >= 1 && !document.getElementById('liveCard').hidden", timeout=30000)
+        check("while the run goes, the steps finished so far are listed live with their class and a summary", "Go (record type, fields, records)" in pg.inner_text("#liveGrid")
+              and "step(s) finished" in pg.inner_text("#liveSummary") and pg.is_hidden("#resultCard"), pg.inner_text("#liveSummary"))
         pg.wait_for_selector("#resultCard:not([hidden])", timeout=60000)
+        fake.delay = 0.0
+        check("when the run ends the live table is hidden and the result takes its place", pg.is_hidden("#liveCard"))
         check("the run started once", len(starts()) == 1)
         check("the result shows the status, the rounds and the totals", "Rounds run" in pg.inner_text("#sumGrid") and ("converged" in pg.inner_text("#resultMsg") or "stopped" in pg.inner_text("#resultMsg")),
               pg.inner_text("#resultMsg"))

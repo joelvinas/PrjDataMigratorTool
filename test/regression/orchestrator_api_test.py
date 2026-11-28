@@ -106,9 +106,21 @@ try:
     j = get("/api/runall/status")[1]["job"]
     check("the job shows the round, the phase, the table and the elapsed time while it goes", j["status"] == "running" and "elapsed_seconds" in j["progress"]
           and (j["progress"].get("round") == 1 or j["progress"] == {"elapsed_seconds": j["progress"]["elapsed_seconds"]}), j)
+    live, end = [], time.time() + 30
+    while time.time() < end:
+        jj = get("/api/runall/status")[1]["job"]
+        if jj["status"] != "running":
+            break
+        if jj["live_steps"]:
+            live = jj["live_steps"]
+            break
+        time.sleep(0.05)
+    check("while the run goes, the status lists the steps finished so far, with table, step, round, phase and class", live and all(x["table_name"] and x["action"] in ("run_table", "run_links")
+          and x["round"] == 1 and x["phase"] in ("A", "B") and x["outcome_class"] for x in live) and "fingerprint" not in live[0] and "fingerprint_parts_json" not in live[0], live[:2])
     j = poll()
     fake.delay = 0.0
     res = j["result"]
+    check("once the run has ended the status carries no live steps (the result has them all)", j["live_steps"] == [] and len(res["steps"]) >= len(live))
     check("the run ends, with its status, rounds, steps and tables", j["status"] == "done" and res["status"] in ("converged", "stopped_no_progress") and res["rounds_run"] >= 1
           and {t["table_id"] for t in res["tables"]} == {"tA", "tB", "tC", "tE"}, (j["status"], j.get("error"), res and res["status"]))
     check("Orders, Customers and Notes are done, links included", {t["table_id"]: t["state"] for t in res["tables"]}["tA"] == "done" and {t["table_id"]: t["state"] for t in res["tables"]}["tB"] == "done", res["tables"])

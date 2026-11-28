@@ -57,6 +57,15 @@
   <div id="progress" class="hint" aria-live="polite"></div>
 </section>
 
+<section class="card" id="liveCard" hidden>
+  <h2>Steps so far (this run)</h2>
+  <p class="hint">Each step is listed as soon as it finishes, newest last. The full result, with the tables not done and what unblocks them, appears when the run ends.</p>
+  <p id="liveSummary" class="hint" aria-live="polite"></p>
+  <div class="tablewin" id="liveWin"><table id="liveGrid" class="grid compact">
+    <thead><tr><th class="num">#</th><th class="num">Round</th><th>Phase</th><th>Table</th><th>Step</th><th>Class</th><th class="num">Seconds</th><th class="num">Calls</th><th class="num">Failed calls</th><th class="num">Records loaded</th><th class="num">Links set</th><th>Codes</th><th>Detail</th></tr></thead><tbody></tbody>
+  </table></div>
+</section>
+
 <section class="card" id="unfinishedCard" hidden>
   <h2>Unfinished run</h2>
   <p id="unfinishedText" class="hint"></p>

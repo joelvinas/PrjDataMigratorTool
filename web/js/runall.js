@@ -1,7 +1,7 @@
 "use strict";
 /* Run everything: every in-scope table into the Workspace of the chosen Planning stage, in rounds (src/orchestrator.py). The page asks the server to plan, run, resume, cancel, end an
    unfinished run or record a Try again, and shows the answer: table and field names, counts, classes, error codes and durations. No record value and no token is ever in a reply. */
-const ra = { setup: null, proven: "", job: null, timer: null };
+const ra = { setup: null, proven: "", job: null, timer: null, liveJob: null };
 const baseNow = () => $("baseId").value.trim();
 const stageNow = () => $("stageSel").value;
 const wsNow = () => (ra.setup && ra.setup.workspace_id) || "";
@@ -122,8 +122,29 @@ function progressText(j) {
   return parts.filter(Boolean).join(", ");
 }
 
+/* The steps finished so far, while the run goes. Only rows not shown yet are added, so a long run does not redraw the whole table every poll, and the window keeps its scroll
+   position unless it was already at the bottom (then it follows the newest step). */
+function renderLive(j) {
+  const steps = j.status === "running" ? (j.live_steps || []) : [];
+  $("liveCard").hidden = j.status !== "running";
+  const tb = $("liveGrid").querySelector("tbody"), win = $("liveWin");
+  if (j.id !== ra.liveJob) { clear(tb); ra.liveJob = j.id; }
+  const atEnd = win.scrollTop + win.clientHeight >= win.scrollHeight - 4;
+  for (let n = tb.rows.length; n < steps.length; n++) {
+    const s = steps[n];
+    tb.appendChild(el("tr", { class: CLASS_ROW[s.outcome_class] || null }, [td(n + 1, "num"), td(s.round, "num"), td(s.phase), td(s.table_name), td(ACTION_NAME[s.action] || s.action),
+      td(CLASS_NAME[s.outcome_class] || s.outcome_class), td(s.seconds, "num"), td(s.calls, "num"), td(s.calls_failed, "num"), td(s.records_done, "num"), td(s.links_set, "num"),
+      td(s.error_codes), td(s.detail)]));
+  }
+  if (atEnd) win.scrollTop = win.scrollHeight;
+  const count = {};
+  steps.forEach((s) => { count[s.outcome_class] = (count[s.outcome_class] || 0) + 1; });
+  $("liveSummary").textContent = steps.length ? steps.length + " step(s) finished: " + CLASS_ORDER.concat(["skipped"]).filter((c) => count[c]).map((c) => count[c] + " " + (CLASS_NAME[c] || c)).join(", ") + "." : "No step has finished yet.";
+}
+
 function renderJob(j) {
   ra.job = j;
+  renderLive(j);
   if (j.status === "running") {
     $("progress").textContent = progressText(j) + "...";
   } else {
