@@ -48,6 +48,7 @@ SEVERITY = ("needs_decision", "structural", "data", "transient", "partial", "wai
 MEMORY_CLASSES = ("needs_decision", "data", "structural")           # skipped while the fingerprint is unchanged
 RETRY_CLASSES = ("transient", "waiting", "partial", "cancelled")    # run again in the next round
 LOG_TABLES = dm.TABLES_031
+CTX = "ctx:"                                       # a fingerprint part kept for context only: stored with the step, left out of the hash
 DETAIL_MAX = 500
 STATUSES = ("converged", "stopped_no_progress", "round_cap", "cancelled", "failed", "stale", "ended_by_person")
 
@@ -308,8 +309,19 @@ def fingerprint(conn, base_id, table_id, action, env, ws, extract_dir, in_scope,
             p[k + ":target_record_type"] = _rt_exists(conn, base_id, tgt, env, ws)
             p[k + ":target_records"] = _mapped(conn, base_id, tgt, env, ws)
             p[k + ":target_in_scope"] = 1 if tgt in in_scope else 0
+    if action == "run_table":
+        # Context, not an input: what the OTHER tables of the base have in Planning. A formula held back for another table's fields can be built once this grows, so a waiting
+        # step is tried again when it does. It is stored with the step but left out of the hash, so it never makes failure memory rerun a needs_decision, data or structural step.
+        p[CTX + "planning_items_elsewhere"] = _count(conn, "SELECT COUNT(*) FROM load_id_map WHERE system='planning' AND status='created' AND workfront_id IS NOT NULL AND environment=? "
+                                                           "AND workspace_key=? AND base_id=? AND table_id IS NOT NULL AND table_id!=?", (env, ws, base_id, table_id))
     parts = dict(sorted(p.items()))
-    return _sha(json.dumps(parts, sort_keys=True)), parts
+    return _sha(json.dumps({k: v for k, v in parts.items() if not k.startswith(CTX)}, sort_keys=True)), parts
+
+
+def context_changed(old_parts_json, new_parts):
+    """True when a context part (CTX) differs between a step's recorded parts and now."""
+    old = json.loads(old_parts_json or "{}")
+    return any(old.get(k) != v for k, v in new_parts.items() if k.startswith(CTX)) or any(k.startswith(CTX) and k not in new_parts for k in old)
 
 
 def what_changed(old, new, field_names, table_names):
@@ -317,7 +329,8 @@ def what_changed(old, new, field_names, table_names):
     plain = {"records_registered": "the number of registered records changed", "extract_sha256": "the saved record file changed",
              "records_in_planning": "the records this tool has in Planning changed (for example after a flush)", "record_type": "the record type appeared or was forgotten",
              "retry_request": "a person asked to try this step again", "fields": "the field names, types or abandon decisions changed", "schema_ingested": "the schema was ingested again",
-             "scope": "the scope or target decision changed", "reference_fields_made": "the reference fields this tool made changed"}
+             "scope": "the scope or target decision changed", "reference_fields_made": "the reference fields this tool made changed",
+             CTX + "planning_items_elsewhere": "other tables of the base gained record types or fields in Planning"}
     out = []
     for k in sorted(set(old) | set(new)):
         a, b = old.get(k), new.get(k)
@@ -615,6 +628,15 @@ class Run(object):
                                      "AND m.workspace_key=? WHERE s.base_id=? AND s.table_id=?", (self.env, self.ws, self.base, table_id))
         return 1 + max(0, self._base_records(table_id) - done)
 
+    def footprint(self):
+        """What this tool has recorded for the base in the stage and Workspace, as counts: Planning items created (record types, fields, reference fields, formulas), records
+        loaded, records whose links are all set. A round made progress only when one of these grew, or a table became done; a step that only repeats work changes none of them."""
+        items = _count(self.conn, "SELECT COUNT(*) FROM load_id_map WHERE system='planning' AND status='created' AND workfront_id IS NOT NULL AND environment=? AND workspace_key=? "
+                                  "AND base_id=?", (self.env, self.ws, self.base))
+        marks = {r[0]: r[1] for r in self.conn.execute("SELECT m.pass, COUNT(*) FROM record_pass_markers m JOIN source_records s ON s.source_record_uid=m.source_record_uid "
+                                                       "WHERE s.base_id=? AND m.environment=? AND m.workspace_key=? GROUP BY m.pass", (self.base, self.env, self.ws))}
+        return {"planning_items": items, "records_loaded": marks.get("records", 0), "records_linked": marks.get("links", 0)}
+
     def _states(self):
         return states(self.conn, self.base, self.env, self.ws, self.order)
 
@@ -718,7 +740,16 @@ class Run(object):
                 last = self._last_in([self.run_id], t, action)
                 if last is None:
                     continue
-                if last["outcome_class"] in RETRY_CLASSES or last["fingerprint"] != self._fp(t, action)[0]:
+                fp, parts = self._fp(t, action)
+                changed = last["fingerprint"] != fp
+                if last["outcome_class"] in ("transient", "cancelled"):
+                    out.append(t)                       # Planning was busy or the step was stopped: always tried again
+                elif last["outcome_class"] in ("waiting", "partial"):
+                    # Tried again only when something it waits on changed (a target table's records, a direction, its own records, another table's fields). Sending a
+                    # partial record's links again with nothing new would set no new link, and would look like progress.
+                    if changed or context_changed(last["fingerprint_parts_json"], parts):
+                        out.append(t)
+                elif changed:
                     out.append(t)
         return out
 
@@ -751,7 +782,7 @@ class Run(object):
                 self.ledger.event(self.run_id, "round_started", round=rnd)
                 before = self._states()
                 done_before = {t for t, s in before.items() if s["state"] == "done"}
-                made = 0
+                foot0 = self.footprint()
                 first = self.candidates(rnd, "run_table", before)
                 b_guess = sum(self.weight(t, "run_links") for t in self.order if self.links.get(t) and (before[t]["state"] != "done" or t in first))
                 self.meter.start_round(rnd, 0)
@@ -769,16 +800,17 @@ class Run(object):
                         self.meter.begin_step(weights[t])
                         v = self.step(rnd, t, action)
                         self.meter.end_step()
-                        made += v["records_done"] + v["links_set"] + v["references_created"]
                     secs = self.clock() - p0
                     self.ledger.event(self.run_id, "phase_finished", round=rnd, phase=phase, seconds=round(secs, 3))
                     self.timings.append({"round": rnd, "phase": phase, "seconds": round(secs, 3)})
                 after = self._states()
                 newly = {t for t, s in after.items() if s["state"] == "done"} - done_before
-                progress = made > 0 or bool(newly)
+                foot1 = self.footprint()
+                grew = sorted(k for k in foot1 if foot1[k] > foot0[k])
+                progress = bool(grew) or bool(newly)
                 secs = self.clock() - r0
                 self.ledger.event(self.run_id, "round_finished", round=rnd, seconds=round(secs, 3), progress=1 if progress else 0)
-                self.timings.append({"round": rnd, "phase": None, "seconds": round(secs, 3), "progress": progress})
+                self.timings.append({"round": rnd, "phase": None, "seconds": round(secs, 3), "progress": progress, "grew": grew, "newly_done": len(newly)})
                 if self.stop() or any(s["outcome_class"] == "cancelled" for s in self.steps if s["round"] == rnd):
                     status = "cancelled"
                     break

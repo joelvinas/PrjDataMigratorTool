@@ -8,7 +8,7 @@ import json, os, shutil, sqlite3, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, os.path.join(ROOT, "test", "regression"))
-import orchfake as of, orchestrator as oc, tableload as tl, linkdirections as ld
+import orchfake as of, orchestrator as oc, tableload as tl, linkdirections as ld, loadstate as ls
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
@@ -112,7 +112,17 @@ check("an undecided pair is needs_decision, on both sides", step(h1, "Delta", "r
 check("a link to an out-of-scope table is structural", step(h1, "Gamma", "run_links")[0]["outcome_class"] == "structural" and "out of scope" in step(h1, "Gamma", "run_links")[0]["detail"])
 check("the 31st reference field (30 already there) is structural, listed beside the undecided pair", "already has 30 reference fields" in step(h1, "Delta", "run_links")[0]["detail"]
       and any(c["class"] == "structural" for c in step(h1, "Delta", "run_links")[0]["causes"]))
-check("a link to a record in no saved file waits, it does not fail", cls["Zeta"] == "waiting" and step(h1, "Zeta", "run_links")[-1]["outcome_class"] == "waiting")
+check("a link to a record in no saved file waits, it does not fail: the record with one link set and one waiting is partial", cls["Zeta"] == "partial"
+      and step(h1, "Zeta", "run_links")[-1]["outcome_class"] == "partial" and "wait for records that are not in Planning yet" in step(h1, "Zeta", "run_links")[-1]["detail"], step(h1, "Zeta", "run_links"))
+check("a partial step is not sent again in later rounds while nothing it waits on changes (it would set no new link and only look like progress)",
+      len(step(h1, "Zeta", "run_links")) == 1, [(s["round"], s["outcome_class"]) for s in step(h1, "Zeta", "run_links")])
+sent = {}
+for p in hfk.link_patches():
+    for item in p[2]:
+        sent[item["id"]] = sent.get(item["id"], 0) + 1
+check("no record's links were sent twice in the run", sent and max(sent.values()) == 1, sent)
+check("rounds that only repeat work are not progress: each round's progress names what grew in the database", h1["timings"][-1]["phase"] is None and all(
+      (t["progress"] == bool(t["grew"] or t["newly_done"])) for t in h1["timings"] if t["phase"] is None) and h1["rounds_run"] <= 2, [t for t in h1["timings"] if t["phase"] is None])
 fixes = {t["table_name"]: t["fix"] for t in h1["tables"]}
 check("each table not done carries the one thing that unblocks it", "Link directions" in fixes["Delta"] and "into scope" in fixes["Gamma"] and "abandon the field" in fixes["Beta"] and "Load the target table" in fixes["Zeta"], fixes)
 check("no link direction was decided or changed by the run", q(hard_db, "select count(*) from link_direction_events")[0][0] == before_events and q(hard_db, "select * from field_relationships order by airtable_field_id") == before_rel)
@@ -123,7 +133,8 @@ sk = {(s["table_name"], s["action"]): s for s in h2["steps"] if s["outcome_class
 check("a second Go skips the needs_decision, data and structural steps with the same inputs, naming the failed run",
       set(sk) == {("Beta", "run_table"), ("Delta", "run_links"), ("Gamma", "run_links"), ("Hub", "run_links")} and all(s["skipped_because_run_id"] == h1["run_id"] for s in sk.values())
       and all("same inputs as the failed run " + h1["run_id"] in s["detail"] for s in sk.values()), sorted(sk))
-check("a waiting step is never skipped", [s["outcome_class"] for s in step(h2, "Zeta", "run_links")][:1] == ["waiting"])
+check("a waiting or partial step is never skipped by failure memory: the next Go tries it once", [s["outcome_class"] for s in step(h2, "Zeta", "run_links")][:1] in (["waiting"], ["partial"])
+      and len(step(h2, "Zeta", "run_links")) == 1, [s["outcome_class"] for s in step(h2, "Zeta", "run_links")])
 check("the skipped steps are counted in the run's end event", q(hard_db, "select steps_skipped from orchestrator_events where run_id=? and event='run_ended'", (h2["run_id"],))[0][0] == 4)
 c = sqlite3.connect(hard_db); c.row_factory = sqlite3.Row
 ld.decide(c, "T", "fDelHub", "many_to_one", None, "test: decided"); c.commit(); c.close()
@@ -167,7 +178,7 @@ import orchestrator_report as orp
 html = orp.report_html(h1, "")
 check("the report has the summary, tables not done, timing, skipped steps, the step log and the held-back fields",
       all(x in html for x in ("<h2>Summary</h2>", "<h2>Tables not done</h2>", "<h2>Timing by round and phase</h2>", "<h2>Skipped steps</h2>", "The step log of this run", "Fields a person creates in Planning")))
-check("needs decision comes first, then structural, then data, then waiting", html.index("Needs a decision (") < html.index("Structural (repeating") < html.index("Data (Planning refused") < html.index("Waiting (something"))
+check("needs decision comes first, then structural, then data, then partial", html.index("Needs a decision (") < html.index("Structural (repeating") < html.index("Data (Planning refused") < html.index("Partial (some done"))
 check("every grid sits in a scrolling window that takes keyboard focus, and the step log is collapsed with no script",
       html.count('class="tablewin"') == html.count('class="tablewin" tabindex="0" role="region"') >= 5 and "<details class=\"sec\">" in html and "<script" not in html.lower())
 check("the report names what unblocks each table and holds no record value or token", "Link directions page" in html and of.SECRET not in html and of.TOKEN not in html)
@@ -258,7 +269,10 @@ check("no table was created in the database", not q(dbp, "select name from sqlit
 dbp, ex = setup("cap")
 calls = {"n": 0}
 def stub_table(conn, base, table_id, ctx, tr, extract_dir, calls_log, **kw):
-    calls["n"] += 1
+    calls["n"] += 1                                         # each call records one new Planning item, so every round really grows the database (progress), and fails transiently
+    st = ls.DbState(conn, base, ctx.ws)
+    item = {"temp_id": "P-F-stub%d" % calls["n"], "system": "planning", "kind": "field", "table_id": table_id, "field_id": "fStub%d" % calls["n"], "parent": None, "position": None, "name": "Stub"}
+    st.begin(item, "dev"); st.set(item["temp_id"], "dev", "FLDSTUB%d" % calls["n"])
     return {"record_type": {"outcome": "reused"}, "fields": [], "records": {"loaded": 1, "failed": 1, "failures": [{"record_id": "recX", "reason": "HTTP 503: busy"}]}, "notes": [], "cancelled": False}
 def stub_links(*a, **kw):
     return {"reference_fields": [], "failures": [], "counts": {}, "cancelled": False}
@@ -268,6 +282,17 @@ rcap = oc.Run(conn, of.BASE, ctx, tr, ex, "Test Person", "TP", run_table=stub_ta
 check("the round cap of 5 is honored: the run ends with round_cap after 5 rounds", oc.ROUND_CAP == 5 and rcap["status"] == "round_cap" and rcap["rounds_run"] == 5 and max(s["round"] for s in rcap["steps"]) == 5,
       (rcap["status"], rcap["rounds_run"]))
 check("time to converge is the end of the last round that made progress", rcap["time_to_converge"] is not None and rcap["time_to_converge"] <= rcap["total_seconds"] + 0.001)
+
+# ---- 12b. the context part: kept with the step, left out of the hash
+_c = sqlite3.connect(hard_db); _c.row_factory = sqlite3.Row
+_fp1, _parts1 = oc.fingerprint(_c, of.BASE, "tBet", "run_table", "dev", "wsDev", hard_ex, {"tAlp"}, [], oc.Ledger(_c))
+_c.close()
+_more = dict(_parts1); _more[oc.CTX + "planning_items_elsewhere"] += 5
+_fp2 = oc._sha(json.dumps({k: v for k, v in _more.items() if not k.startswith(oc.CTX)}, sort_keys=True))
+check("a run_table step records what the other tables have in Planning as context, outside the fingerprint", oc.CTX + "planning_items_elsewhere" in _parts1 and _fp2 == _fp1)
+check("a change of that context is seen (so a waiting step runs again), but it never changes the fingerprint (so failure memory still holds)",
+      oc.context_changed(json.dumps(_parts1), _more) and not oc.context_changed(json.dumps(_parts1), _parts1))
+check("the result says in plain words what the context change means", oc.what_changed(_parts1, _more, {}, {}) == ["other tables of the base gained record types or fields in Planning"])
 
 # ---- 13. the progress meter: work units, filling within a step, the goal, the time left
 now = {"t": 0.0}
