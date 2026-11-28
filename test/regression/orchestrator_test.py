@@ -1,0 +1,274 @@
+"""Tests for Run everything (src/orchestrator.py) against a FAKE Planning, with fabricated names and values (orchfake.py). No network.
+Covers: a base with a cycle, a self-link and a hub converges in any starting order; a transient refusal is retried in the next round; the round cap; a round with no progress ends the
+run; every outcome class from its trigger (409 by context, 5xx, 400, an undecided pair, an out-of-scope link, a record type full of reference fields); failure memory (skip on the same
+inputs, run again when a component changes or a person asks, with what changed named; transient and waiting never skipped; Ignore failure memory); the run without migration 031;
+production refused, dev and uat run; Cancel then Resume repeats no finished step; the stale rule; Plan sends nothing and writes nothing; no delete of records or record types and no
+direction decided; no record value, token or header anywhere in the log or the result."""
+import json, os, shutil, sqlite3, sys, tempfile
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+sys.path.insert(0, os.path.join(ROOT, "test", "regression"))
+import orchfake as of, orchestrator as oc, tableload as tl, linkdirections as ld
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+ok = True
+def check(n, c, x=""):
+    global ok; ok &= bool(c); print(("PASS " if c else "FAIL ") + n, "" if c else str(x)[:900])
+
+tmp = tempfile.mkdtemp(prefix="orch_")
+cfg = os.path.join(tmp, "config.json")
+of.config(cfg)
+
+
+def setup(name, **kw):
+    d = os.path.join(tmp, name)
+    os.makedirs(d)
+    dbp, ex = os.path.join(d, "b.db"), os.path.join(d, "extract")
+    of.build(dbp, ex, **kw)
+    return dbp, ex
+
+
+def run(dbp, ex, fk, stage="dev", **kw):
+    conn = sqlite3.connect(dbp); conn.row_factory = sqlite3.Row
+    try:
+        ctx = tl.planning_context(cfg, stage, True)
+        tr = tl.transport(ctx, opener=fk); tr.http.sleep = lambda s: None
+        return oc.Run(conn, of.BASE, ctx, tr, ex, "Test Person", "TP", **kw).go()
+    finally:
+        conn.close()
+
+
+def q(dbp, sql, args=()):
+    c = sqlite3.connect(dbp)
+    try:
+        return c.execute(sql, args).fetchall()
+    finally:
+        c.close()
+
+
+def step(res, table, action):
+    return [s for s in res["steps"] if s["table_name"] == table and s["action"] == action]
+
+
+def tclass(res):
+    return {t["table_name"]: t["class"] for t in res["tables"]}
+
+
+# ---- 1. the cycle, the self-link and the hub converge in any starting order
+for label, order in (("no saved order", None), ("hub first", ["tHub", "tGam", "tBet", "tAlp"]), ("hub last", ["tAlp", "tBet", "tGam", "tHub"])):
+    dbp, ex = setup("conv_" + label.replace(" ", "_"), order=order)
+    fk = of.Fake()
+    r = run(dbp, ex, fk)
+    check("%s: converged in at most three rounds with every table done" % label, r["status"] == "converged" and r["rounds_run"] <= 3 and all(t["state"] == "done" for t in r["tables"]),
+          (r["status"], r["rounds_run"], r["tables"]))
+    check("%s: the cycle, the self-link and the hub links were all sent" % label, len(fk.link_patches()) >= 3 and sum(len(p[2]) for p in fk.link_patches()) == 5,
+          [len(p[2]) for p in fk.link_patches()])
+    if label == "hub first":
+        check("the steps go phase A for every table before any phase B", [s["phase"] for s in r["steps"]] == sorted([s["phase"] for s in r["steps"]]))
+        check("phase A takes the saved load order", [s["table_name"] for s in r["steps"] if s["phase"] == "A"] == ["Hub", "Gamma", "Beta", "Alpha"], [s["table_name"] for s in r["steps"]])
+conv_db, conv_ex, conv_fk = dbp, ex, fk
+r2 = run(conv_db, conv_ex, conv_fk)
+check("a second Go on a finished base does nothing and says converged", r2["status"] == "converged" and r2["steps"] == [] and r2["rounds_run"] == 1, r2["steps"])
+kg = r2["known_good"]
+check("the known-good sequence is derived from the log: every step done in round 1, phase A before B", len(kg["sequence"]) == 7 and all(x["round"] == 1 for x in kg["sequence"])
+      and [x["phase"] for x in kg["sequence"]] == ["A"] * 4 + ["B"] * 3 and not kg["always_skipped"], kg)
+check("the held-back lookup is listed as a person's step and does not keep Alpha from done", [h["field_name"] for h in r2["held_back"]] == ["Hub Names"] and tclass(r2)["Alpha"] == "done")
+check("timings are recorded per phase and round, and the total", r2["total_seconds"] is not None and {(t["round"], t["phase"]) for t in r2["timings"]} == {(1, "A"), (1, "B"), (1, None)})
+
+# ---- 2. a transient refusal (HTTP 500 on the records) is retried in the next round; a 409 on the links is a write conflict, also transient
+dbp, ex = setup("transient")
+fk = of.Fake(); fk.fail_records["Hub"] = [500] * 3; fk.fail_links["Alpha"] = [409] * 3
+r = run(dbp, ex, fk)
+h = step(r, "Hub", "run_table")
+check("a 500 on the records is transient, and Hub is loaded in round 2", [s["outcome_class"] for s in h] == ["transient", "done"] and "HTTP 500" in (h[0]["error_codes"] or ""), [(s["outcome_class"], s["error_codes"]) for s in h])
+a = step(r, "Alpha", "run_links")
+check("a 409 on the bulk links is transient (a write conflict), and the links are set in a later round", a[0]["outcome_class"] in ("transient", "partial") and "HTTP 409" in (a[0]["error_codes"] or "")
+      and a[-1]["outcome_class"] == "done", [(s["round"], s["outcome_class"], s["error_codes"]) for s in a])
+check("the run converged after the retries", r["status"] == "converged" and r["rounds_run"] >= 2, (r["status"], r["rounds_run"]))
+check("each step records its calls and its failed calls", h[0]["calls"] > 0 and h[0]["calls_failed"] >= 1 and h[1]["calls_failed"] == 0, (h[0]["calls"], h[0]["calls_failed"]))
+
+# ---- 3. the classes from their triggers (unit)
+ec = oc.error_class
+check("409 on a create is a name clash a person resolves; on a write or read it is transient", ec("HTTP 409: exists", "create") == ("needs_decision", "name_clash") and ec("HTTP 409: busy", "write")[0] == "transient" and ec("HTTP 409", "read")[0] == "transient")
+check("FIELD_DISPLAY_NAME_NOT_UNIQUE and the runner's no-earlier-attempt note are name clashes", ec('HTTP 400: {"code": "FIELD_DISPLAY_NAME_NOT_UNIQUE"}', "create")[0] == "needs_decision" and ec("x; an item with this name exists in Workfront and this tool has no earlier attempt for it", "create")[0] == "needs_decision")
+check("429, 5xx and no answer are transient; 400 is data; 401 and 403 need a person; 404 is structural",
+      [ec(t, "write")[0] for t in ("HTTP 429: x", "HTTP 500: x", "HTTP 503: x", "Could not reach the server", "HTTP 400: x", "HTTP 401: x", "HTTP 403: x", "HTTP 404: x")]
+      == ["transient", "transient", "transient", "transient", "data", "needs_decision", "needs_decision", "structural"])
+check("the codes kept are the status and Planning's code only, never the message", oc.codes_of('HTTP 400: {"code": "BAD_X", "message": "%s"}' % of.SECRET) == ["BAD_X", "HTTP 400"])
+check("several problems: the most severe class wins", oc.worst({"waiting", "data", "transient"}) == "data" and oc.worst({"structural", "needs_decision"}) == "needs_decision")
+
+# ---- 4. the hard base: every class from its trigger, and the run stops when a round makes no progress
+hard_db, hard_ex = setup("hard", hard=True)
+hfk = of.Fake(); hfk.refuse_names.add("Bad Field"); hfk.extra_refs["Delta"] = 30
+before_events = q(hard_db, "select count(*) from link_direction_events")[0][0]
+before_rel = q(hard_db, "select * from field_relationships order by airtable_field_id")
+h1 = run(hard_db, hard_ex, hfk)
+cls = tclass(h1)
+check("the run stops when a round makes no progress, within the cap", h1["status"] == "stopped_no_progress" and h1["rounds_run"] <= oc.ROUND_CAP, (h1["status"], h1["rounds_run"]))
+check("a field Planning refuses (400) makes the table step data", step(h1, "Beta", "run_table")[0]["outcome_class"] == "data" and cls["Beta"] == "data" and "INVALID_FIELD_VALUE" in step(h1, "Beta", "run_table")[0]["error_codes"])
+check("an undecided pair is needs_decision, on both sides", step(h1, "Delta", "run_links")[0]["outcome_class"] == "needs_decision" and step(h1, "Hub", "run_links")[0]["outcome_class"] == "needs_decision")
+check("a link to an out-of-scope table is structural", step(h1, "Gamma", "run_links")[0]["outcome_class"] == "structural" and "out of scope" in step(h1, "Gamma", "run_links")[0]["detail"])
+check("the 31st reference field (30 already there) is structural, listed beside the undecided pair", "already has 30 reference fields" in step(h1, "Delta", "run_links")[0]["detail"]
+      and any(c["class"] == "structural" for c in step(h1, "Delta", "run_links")[0]["causes"]))
+check("a link to a record in no saved file waits, it does not fail", cls["Zeta"] == "waiting" and step(h1, "Zeta", "run_links")[-1]["outcome_class"] == "waiting")
+fixes = {t["table_name"]: t["fix"] for t in h1["tables"]}
+check("each table not done carries the one thing that unblocks it", "Link directions" in fixes["Delta"] and "into scope" in fixes["Gamma"] and "abandon the field" in fixes["Beta"] and "Load the target table" in fixes["Zeta"], fixes)
+check("no link direction was decided or changed by the run", q(hard_db, "select count(*) from link_direction_events")[0][0] == before_events and q(hard_db, "select * from field_relationships order by airtable_field_id") == before_rel)
+
+# ---- 5. failure memory
+h2 = run(hard_db, hard_ex, hfk)
+sk = {(s["table_name"], s["action"]): s for s in h2["steps"] if s["outcome_class"] == "skipped"}
+check("a second Go skips the needs_decision, data and structural steps with the same inputs, naming the failed run",
+      set(sk) == {("Beta", "run_table"), ("Delta", "run_links"), ("Gamma", "run_links"), ("Hub", "run_links")} and all(s["skipped_because_run_id"] == h1["run_id"] for s in sk.values())
+      and all("same inputs as the failed run " + h1["run_id"] in s["detail"] for s in sk.values()), sorted(sk))
+check("a waiting step is never skipped", [s["outcome_class"] for s in step(h2, "Zeta", "run_links")][:1] == ["waiting"])
+check("the skipped steps are counted in the run's end event", q(hard_db, "select steps_skipped from orchestrator_events where run_id=? and event='run_ended'", (h2["run_id"],))[0][0] == 4)
+c = sqlite3.connect(hard_db); c.row_factory = sqlite3.Row
+ld.decide(c, "T", "fDelHub", "many_to_one", None, "test: decided"); c.commit(); c.close()
+h3 = run(hard_db, hard_ex, hfk)
+d3 = step(h3, "Delta", "run_links")
+check("deciding the pair changes the fingerprint: Delta's links run again, and the result says what changed", d3 and d3[0]["outcome_class"] != "skipped"
+      and "the direction of pair Delta Hub was decided" in d3[0]["changed"], d3 and (d3[0]["outcome_class"], d3[0]["changed"]))
+check("the partner side (Hub) runs again too and now finishes", step(h3, "Hub", "run_links") and step(h3, "Hub", "run_links")[-1]["outcome_class"] == "done", [s["outcome_class"] for s in step(h3, "Hub", "run_links")])
+check("Delta stays structural for its full record type (the 31st reference field)", step(h3, "Delta", "run_links")[-1]["outcome_class"] == "structural", step(h3, "Delta", "run_links")[-1]["detail"])
+c = sqlite3.connect(hard_db); c.execute("update table_scope set decision='in' where table_id='tOut'"); c.commit(); c.close()
+h4 = run(hard_db, hard_ex, hfk)
+g4 = step(h4, "Gamma", "run_links")
+check("bringing the target into scope reruns Gamma's links; the result says the target is now in scope", g4 and g4[0]["outcome_class"] != "skipped" and any("Outside is now in scope" in x for x in g4[0]["changed"]),
+      g4 and g4[0]["changed"])
+check("and Outside itself is loaded, so Gamma finishes", tclass(h4)["Gamma"] == "done" and tclass(h4)["Outside"] == "done", tclass(h4))
+h5 = run(hard_db, hard_ex, hfk)
+check("Beta's data step is still skipped with the same inputs", [s["outcome_class"] for s in step(h5, "Beta", "run_table")] == ["skipped"])
+conn = sqlite3.connect(hard_db)
+oc.Ledger(conn).add_retry(of.BASE, "dev", "wsDev", "tBet", "run_table", "Test Person", "TP", "renamed the field in Planning"); conn.close()
+h6 = run(hard_db, hard_ex, hfk)
+b6 = step(h6, "Beta", "run_table")
+check("a person's Try again reruns only that step, and the result says so", b6 and b6[0]["outcome_class"] == "data" and "a person asked to try this step again" in b6[0]["changed"]
+      and [s["outcome_class"] for s in step(h6, "Delta", "run_links")] == ["skipped"], b6 and (b6[0]["outcome_class"], b6[0]["changed"]))
+h7 = run(hard_db, hard_ex, hfk, ignore_memory=True)
+check("Ignore failure memory runs every step once (none skipped) and is kept on the run", not [s for s in h7["steps"] if s["outcome_class"] == "skipped"] and step(h7, "Beta", "run_table")
+      and q(hard_db, "select ignore_memory from orchestrator_runs where run_id=?", (h7["run_id"],))[0][0] == 1, [(s["table_name"], s["outcome_class"]) for s in h7["steps"]])
+check("but within that run a failed step is not repeated round after round", len(step(h7, "Delta", "run_links")) == 1)
+
+# ---- 6. the log is append-only and holds no value, token, header or file name
+dump = json.dumps([q(hard_db, "select * from %s" % t) for t in oc.LOG_TABLES]) + json.dumps([h1, h2, h3, h4, h5, h6, h7], default=str)
+check("no record value, token, header or file name in the log or the results", of.SECRET not in dump and of.TOKEN not in dump and "Bearer" not in dump and "X-Request-Id" not in dump and ".json" not in dump)
+ev = [r[0] for r in q(hard_db, "select event from orchestrator_events where run_id=? order by event_id", (h1["run_id"],))]
+check("the events of a run: started, rounds and phases in order, then ended", ev[0] == "run_started" and ev[-1] == "run_ended" and ev[1:5] == ["round_started", "phase_started", "phase_finished", "phase_started"], ev)
+check("every step row names its stage, Workspace, round, phase and fingerprint parts", all(r[0] == "dev" and r[1] == "wsDev" and r[2] >= 1 and r[3] in ("A", "B") and json.loads(r[4]) for r in
+      q(hard_db, "select environment, workspace_key, round, phase, fingerprint_parts_json from orchestrator_steps")))
+dels = hfk.deletes() + conv_fk.deletes()
+check("no delete of a record or a record type, only Planning's default fields of a record type the step had just created", dels and all("/v2/fields/DEF" in d[1] for d in dels), {d[1] for d in dels if "/v2/fields/DEF" not in d[1]})
+
+# ---- 6b. the report: sections, tables not done by class (needs decision first), keyboard-focusable windows, no value or token
+import orchestrator_report as orp
+html = orp.report_html(h1, "")
+check("the report has the summary, tables not done, timing, skipped steps, the step log and the held-back fields",
+      all(x in html for x in ("<h2>Summary</h2>", "<h2>Tables not done</h2>", "<h2>Timing by round and phase</h2>", "<h2>Skipped steps</h2>", "The step log of this run", "Fields a person creates in Planning")))
+check("needs decision comes first, then structural, then data, then waiting", html.index("Needs a decision (") < html.index("Structural (repeating") < html.index("Data (Planning refused") < html.index("Waiting (something"))
+check("every grid sits in a scrolling window that takes keyboard focus, and the step log is collapsed with no script",
+      html.count('class="tablewin"') == html.count('class="tablewin" tabindex="0" role="region"') >= 5 and "<details class=\"sec\">" in html and "<script" not in html.lower())
+check("the report names what unblocks each table and holds no record value or token", "Link directions page" in html and of.SECRET not in html and of.TOKEN not in html)
+check("the report file is named by base and run, plain characters only", orp.file_name(h1) == "%s_%s_report.mhtml" % (of.BASE, h1["run_id"]))
+
+# ---- 7. Plan sends nothing and writes nothing
+counts = [q(hard_db, "select count(*) from %s" % t)[0][0] for t in oc.LOG_TABLES]
+nreq = len(hfk.reqs)
+c = sqlite3.connect(hard_db); c.row_factory = sqlite3.Row
+p = oc.plan(c, of.BASE, "dev", "wsDev", hard_ex); c.close()
+check("Plan makes no Workfront call and writes no log row", len(hfk.reqs) == nreq and [q(hard_db, "select count(*) from %s" % t)[0][0] for t in oc.LOG_TABLES] == counts)
+check("Plan lists the step it would skip, with the reason, and the tables by state", any(s["table_name"] == "Beta" and not s["run"] and "same inputs as the failed run" in s["reason"] for s in p["steps"])
+      and {t["table_name"]: t["state"] for t in p["tables"]}["Alpha"] == "done", p["steps"])
+check("Plan shows the known-good sequence from the log", any(x["table_name"] == "Hub" for x in p["known_good"]["sequence"]))
+
+# ---- 8. production refused; uat works
+try:
+    oc.check_stage("production"); refused = None
+except oc.OrchestratorError as e:
+    refused = e.message
+check("production is refused with a plain message", refused and "production version is not built yet" in refused)
+conn = sqlite3.connect(conv_db); conn.row_factory = sqlite3.Row
+ctxp = tl.planning_context(cfg, "production", False)
+try:
+    oc.Run(conn, of.BASE, ctxp, None, conv_ex, "Test Person", "TP"); prun = None
+except oc.OrchestratorError as e:
+    prun = e.message
+try:
+    oc.Run(conn, of.BASE, tl.planning_context(cfg, "dev", True), None, conv_ex, "", "TP"); noname = None
+except oc.OrchestratorError as e:
+    noname = e.message
+conn.close()
+check("a Run on production is refused before anything happens", prun == refused)
+check("a Run needs a name and initials", noname and "name and initials" in noname)
+ru = run(conv_db, conv_ex, of.Fake(), stage="uat")
+check("the uat stage runs in its own Workspace and converges", ru["status"] == "converged" and ru["workspace_id"] == "wsUat" and all(t["state"] == "done" for t in ru["tables"]), (ru["status"], ru["workspace_id"]))
+
+# ---- 9. Cancel, then Resume repeats no finished step
+dbp, ex = setup("cancel")
+fk = of.Fake()
+conn = sqlite3.connect(dbp); conn.row_factory = sqlite3.Row
+ctx = tl.planning_context(cfg, "dev", True); tr = tl.transport(ctx, opener=fk); tr.http.sleep = lambda s: None
+rr = oc.Run(conn, of.BASE, ctx, tr, ex, "Test Person", "TP")
+rr.stop = lambda: len(rr.steps) >= 2
+rc = rr.go(); conn.close()
+check("Cancel stops after the current step and records the run as cancelled", rc["status"] == "cancelled" and len(rc["steps"]) == 2
+      and q(dbp, "select status from orchestrator_events where run_id=? and event='run_ended'", (rc["run_id"],))[0][0] == "cancelled", (rc["status"], len(rc["steps"])))
+first = {(s["table_id"], s["action"]) for s in rc["steps"]}
+rs = run(dbp, ex, fk, resume_of=rc["run_id"])
+again = {(s["table_id"], s["action"]) for s in rs["steps"]}
+check("Resume repeats none of the finished steps and finishes the rest", not (first & again) and rs["status"] == "converged" and {(x["table_id"], x["action"]) for x in rs["unchanged"]} >= first, (first, again))
+check("the resumed run names the run it continues", q(dbp, "select resumed_from_run_id from orchestrator_runs where run_id=?", (rs["run_id"],))[0][0] == rc["run_id"])
+
+# ---- 10. the stale rule and the end of an unfinished run
+dbp, ex = setup("stale")
+conn = sqlite3.connect(dbp); conn.row_factory = sqlite3.Row
+led = oc.Ledger(conn)
+rr = oc.Run(conn, of.BASE, tl.planning_context(cfg, "dev", True), None, ex, "Test Person", "TP", ledger=led)
+rid = rr.start()
+u = oc.unfinished_run(led, "dev", "wsDev")
+check("a started run without an end event is unfinished, and not stale yet", u and u["run_id"] == rid and not u["stale"] and u["stale_at"], u)
+conn.execute("update orchestrator_events set at='2026-01-01T00:00:00Z' where run_id=?", (rid,)); conn.commit()          # the test ages the run; the tool never changes a row
+check("once its last event is 12 hours old it is stale", oc.unfinished_run(led, "dev", "wsDev")["stale"])
+oc.end_run(led, rid, "stale", detail="ended by the next run")
+check("ending it adds a run_ended event (status stale) and leaves no unfinished run", oc.unfinished_run(led, "dev", "wsDev") is None
+      and q(dbp, "select status from orchestrator_events where run_id=? and event='run_ended'", (rid,))[0][0] == "stale")
+try:
+    oc.end_run(led, rid, "converged"); bad = False
+except oc.OrchestratorError:
+    bad = True
+check("ending with any other status is refused", bad)
+conn.close()
+
+# ---- 11. without migration 031 the run works, says so and keeps no memory
+dbp, ex = setup("nolog", hard=True)
+c = sqlite3.connect(dbp)
+for t in ("orchestrator_retry_requests", "orchestrator_steps", "orchestrator_events", "orchestrator_runs"):
+    c.execute("drop table %s" % t)
+c.commit(); c.close()
+fk = of.Fake(); fk.refuse_names.add("Bad Field")
+n1 = run(dbp, ex, fk)
+n2 = run(dbp, ex, fk)
+check("without the log tables the run works and says its log is kept for this run only", n1["persistent"] is False and "migration 031" in n1["memory_note"] and n1["status"] == "stopped_no_progress")
+check("and the next run has no failure memory: nothing is skipped", not [s for s in n2["steps"] if s["outcome_class"] == "skipped"] and step(n2, "Gamma", "run_links"))
+check("no table was created in the database", not q(dbp, "select name from sqlite_master where name like 'orchestrator%'"))
+
+# ---- 12. the round cap: a step that keeps making progress and keeps failing (a stub run_table)
+dbp, ex = setup("cap")
+calls = {"n": 0}
+def stub_table(conn, base, table_id, ctx, tr, extract_dir, calls_log, **kw):
+    calls["n"] += 1
+    return {"record_type": {"outcome": "reused"}, "fields": [], "records": {"loaded": 1, "failed": 1, "failures": [{"record_id": "recX", "reason": "HTTP 503: busy"}]}, "notes": [], "cancelled": False}
+def stub_links(*a, **kw):
+    return {"reference_fields": [], "failures": [], "counts": {}, "cancelled": False}
+conn = sqlite3.connect(dbp); conn.row_factory = sqlite3.Row
+ctx = tl.planning_context(cfg, "dev", True); tr = tl.transport(ctx, opener=of.Fake())
+rcap = oc.Run(conn, of.BASE, ctx, tr, ex, "Test Person", "TP", run_table=stub_table, run_links=stub_links).go(); conn.close()
+check("the round cap of 5 is honored: the run ends with round_cap after 5 rounds", oc.ROUND_CAP == 5 and rcap["status"] == "round_cap" and rcap["rounds_run"] == 5 and max(s["round"] for s in rcap["steps"]) == 5,
+      (rcap["status"], rcap["rounds_run"]))
+check("time to converge is the end of the last round that made progress", rcap["time_to_converge"] is not None and rcap["time_to_converge"] <= rcap["total_seconds"] + 0.001)
+
+shutil.rmtree(tmp, ignore_errors=True)
+print("ALL PASS" if ok else "FAILURES")
+sys.exit(0 if ok else 1)

@@ -1,0 +1,240 @@
+"use strict";
+/* Run everything: every in-scope table into the Workspace of the chosen Planning stage, in rounds (src/orchestrator.py). The page asks the server to plan, run, resume, cancel, end an
+   unfinished run or record a Try again, and shows the answer: table and field names, counts, classes, error codes and durations. No record value and no token is ever in a reply. */
+const ra = { setup: null, proven: "", job: null, timer: null };
+const baseNow = () => $("baseId").value.trim();
+const stageNow = () => $("stageSel").value;
+const wsNow = () => (ra.setup && ra.setup.workspace_id) || "";
+const nameNow = () => $("actorName").value.trim();
+const initialsNow = () => $("actorInitials").value.trim();
+const actor = () => ({ actor_name: nameNow(), actor_initials: initialsNow() });
+const q = () => "base_id=" + encodeURIComponent(baseNow()) + "&stage=" + encodeURIComponent(stageNow());
+const td = (text, cls) => el("td", { class: cls || null, text: text === null || text === undefined ? "" : String(text) });
+const CLASS_ORDER = ["needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled", "done"];
+const CLASS_NAME = { needs_decision: "needs decision", structural: "structural", data: "data", transient: "transient", partial: "partial", waiting: "waiting", cancelled: "cancelled", done: "done", skipped: "skipped" };
+const CLASS_ROW = { done: "out-ok", needs_decision: "out-fail", structural: "out-fail", data: "out-fail", transient: "out-hold", partial: "out-hold", waiting: "out-hold" };
+const STATUS_NAME = { converged: "converged: every table is done", stopped_no_progress: "stopped: a round made no progress", round_cap: "stopped at the round cap", cancelled: "cancelled",
+  failed: "failed", stale: "ended as stale", ended_by_person: "ended by a person", unfinished: "unfinished" };
+const ACTION_NAME = { run_table: "Go (record type, fields, records)", run_links: "Links pass" };
+const NAME_KEY = "migrationControl.actorName", INITIALS_KEY = "migrationControl.actorInitials";
+const remember = (k, v) => { try { sessionStorage.setItem(k, v); } catch (e) { /* storage unavailable: the page still works */ } };
+const recall = (k) => { try { return sessionStorage.getItem(k) || ""; } catch (e) { return ""; } };
+
+const busy = () => !!(ra.job && ra.job.status === "running");
+const allowed = () => !!(ra.setup && ra.setup.configured && !ra.setup.stage_refused);
+const provenNow = () => ra.proven === stageNow() + "|" + wsNow();
+
+function applyState() {
+  const ready = allowed() && provenNow() && !!baseNow();
+  const who = !!(nameNow() && initialsNow());
+  const blocked = !!(ra.setup && ra.setup.unfinished);
+  $("btnProve").disabled = !allowed() || busy();
+  $("btnPlan").disabled = !ready || busy();
+  $("btnGo").disabled = !ready || !who || busy() || blocked;
+  $("btnResume").disabled = !ready || !who || busy() || !$("resumeSel").value;
+  $("btnCancel").hidden = !busy();
+  $("stageSel").disabled = busy();
+  $("btnEnd").disabled = !who || !$("endReason").value.trim() || busy();
+  let why = "";
+  if (ra.setup && ra.setup.stage_refused) why = ra.setup.stage_refused;
+  else if (allowed() && !provenNow()) why = "Check the Workspace first: the buttons unlock once Workfront answers.";
+  else if (ready && !who) why = "Enter your name and initials to run.";
+  if (!busy()) setMsg("pageMessage", why || (ra.setup && !ra.setup.configured ? ra.setup.problem : ""), why || (ra.setup && !ra.setup.configured) ? "warn" : "");
+}
+
+function fillResume(runs) {
+  const sel = $("resumeSel"), keep = sel.value;
+  clear(sel);
+  sel.appendChild(el("option", { value: "", text: "Run to resume..." }));
+  (runs || []).filter((r) => ["cancelled", "failed", "stale", "ended_by_person"].includes(r.status)).forEach((r) =>
+    sel.appendChild(el("option", { value: r.run_id, text: r.run_id + " (" + (STATUS_NAME[r.status] || r.status) + ")" })));
+  sel.value = Array.from(sel.options).some((o) => o.value === keep) ? keep : "";
+}
+
+function renderRuns(runs) {
+  $("runsCard").hidden = !(runs && runs.length);
+  const tb = $("runsGrid").querySelector("tbody");
+  clear(tb);
+  (runs || []).forEach((r) => tb.appendChild(el("tr", { class: r.status === "converged" ? "out-ok" : r.status === "unfinished" ? "out-hold" : null }, [td(r.run_id), td(r.run_at),
+    td(r.actor_name + " (" + r.actor_initials + ")"), td(STATUS_NAME[r.status] || r.status), td(r.rounds_run, "num"), td(r.seconds, "num"), td(r.tables_done, "num"), td(r.tables_not_done, "num"),
+    td(r.resumed_from_run_id || "")])));
+}
+
+function renderUnfinished(u) {
+  $("unfinishedCard").hidden = !u || u.live;
+  if (!u || u.live) return;
+  $("unfinishedText").textContent = "Run " + u.run_id + " (started " + u.run_at + " UTC by " + u.actor_name + ") has not ended. Its last event was at " + u.last_at + " UTC. " +
+    (u.stale ? "It is stale: the next Go or Resume records it as stale first." : "It may still be running in another copy of the app, so Go waits. It becomes stale at " + u.stale_at +
+    " UTC (" + ra.setup.stale_hours + " hours after its last event). If you know it has stopped, end it now: your name, initials and reason are recorded.");
+}
+
+async function loadSetup() {
+  const d = await api("GET", "/api/runall/setup?" + q());
+  ra.setup = d;
+  fillStageSelect($("stageSel"), d, d.stage);
+  showGlobalError("");
+  $("wsId").textContent = d.workspace_id || "(not configured)";
+  $("roundCap").textContent = d.round_cap;
+  $("memoryNote").hidden = !d.memory_note;
+  $("memoryNote").textContent = d.memory_note || "";
+  if (!provenNow()) $("wsStatus").textContent = "";
+  fillResume(d.runs);
+  renderRuns(d.runs);
+  renderUnfinished(d.unfinished && d.unfinished.stale ? null : d.unfinished);
+  applyState();
+  await follow();
+}
+
+async function prove() {
+  $("wsStatus").textContent = "Reading the Workspace...";
+  const r = await api("POST", "/api/runall/workspace", { stage: stageNow() });
+  ra.proven = r.ok ? stageNow() + "|" + wsNow() : "";
+  $("wsStatus").textContent = r.ok ? "Workfront answered: " + r.name : r.problem;
+  $("wsStatus").className = r.ok ? "hint ok" : "hint err";
+  applyState();
+}
+
+/* ---------- Plan ---------- */
+async function plan() {
+  const d = await api("GET", "/api/runall/plan?" + q() + ($("ignoreMem").checked ? "&ignore_memory=1" : ""));
+  $("planCard").hidden = false;
+  setMsg("planMsg", d.steps.length ? d.steps.filter((s) => s.run).length + " step(s) would run and " + d.steps.filter((s) => !s.run).length + " would be skipped in round 1." : "Nothing to do: every table is done.", "ok");
+  const tb = $("planGrid").querySelector("tbody");
+  clear(tb);
+  d.steps.forEach((s, i) => tb.appendChild(el("tr", { class: s.run ? null : "out-hold" }, [td(i + 1, "num"), td(s.phase), td(s.table_name), td(ACTION_NAME[s.action] || s.action),
+    td(s.run ? "yes" : "skipped"), td(s.reason || (s.changed || []).join("; "))])));
+  const tt = $("planTablesGrid").querySelector("tbody");
+  clear(tt);
+  d.tables.forEach((t) => tt.appendChild(el("tr", { class: t.state === "done" ? "out-ok" : t.state === "again" ? "out-hold" : null }, [td(t.table_name), td(t.state), td(t.link_fields, "num"), td((t.reasons || []).join("; "))])));
+  const kb = $("knownGrid").querySelector("tbody");
+  clear(kb);
+  d.known_good.sequence.forEach((x) => kb.appendChild(el("tr", {}, [td(x.round, "num"), td(x.phase), td(x.table_name), td(ACTION_NAME[x.action] || x.action), td(x.run_id)])));
+  $("alwaysSkipped").textContent = d.known_good.always_skipped.length ? "Never finished on this Workspace: " + d.known_good.always_skipped.map((x) => x.table_name + " (" + (ACTION_NAME[x.action] || x.action) + ")").join(", ") + "." : "";
+}
+
+/* ---------- the job ---------- */
+function stopTimer() { if (ra.timer) { clearInterval(ra.timer); ra.timer = null; } }
+
+function progressText(j) {
+  const p = j.progress || {};
+  const parts = ["Run " + (j.run_id || "starting"), p.round ? "round " + p.round + " of " + ra.setup.round_cap : "", p.phase ? "phase " + p.phase : "", p.table ? "table " + p.table : "",
+    p.steps_done !== undefined ? p.steps_done + " step(s) done" : "", p.elapsed_seconds !== undefined ? p.elapsed_seconds + " s" : ""];
+  return parts.filter(Boolean).join(", ");
+}
+
+function renderJob(j) {
+  ra.job = j;
+  if (j.status === "running") {
+    $("progress").textContent = progressText(j) + "...";
+  } else {
+    $("progress").textContent = "";
+    stopTimer();
+    if (j.error) setMsg("pageMessage", j.error, "err");
+    if (j.result) renderResult(j.result, j.file);
+  }
+  applyState();
+}
+
+async function poll() {
+  const s = await api("GET", "/api/runall/status");
+  if (!s.job) return;
+  const was = ra.job && ra.job.status;
+  renderJob(s.job);
+  if (was === "running" && s.job.status !== "running") await loadSetup();
+}
+
+async function follow() {
+  const s = await api("GET", "/api/runall/status");
+  if (!s.job) return;
+  renderJob(s.job);
+  if (s.job.status === "running" && !ra.timer) ra.timer = setInterval(() => poll().catch((e) => { stopTimer(); showGlobalError(e.message); }), 1500);
+}
+
+async function start(resumeOf) {
+  const what = resumeOf ? "Resume run " + resumeOf : "Run every in-scope table";
+  if (!window.confirm(what + " in the " + stageLabelOf(ra.setup, stageNow()) + " Workspace " + wsNow() + "?\n\nThis creates record types, fields and reference fields, loads records and sets links in Workfront Planning, for up to " +
+    ra.setup.round_cap + " rounds. It never deletes a record or a record type.")) return;
+  showGlobalError("");
+  $("resultCard").hidden = true;
+  const body = Object.assign({ base_id: baseNow(), stage: stageNow(), workspace_id: wsNow(), ignore_memory: $("ignoreMem").checked }, actor());
+  const r = resumeOf ? await api("POST", "/api/runall/resume", Object.assign(body, { run_id: resumeOf })) : await api("POST", "/api/runall/start", body);
+  if (r.note) setMsg("pageMessage", r.note, "warn");
+  await follow();
+}
+
+/* ---------- the result ---------- */
+function renderResult(r, file) {
+  $("resultCard").hidden = false;
+  setMsg("resultMsg", "Run " + r.run_id + ": " + (STATUS_NAME[r.status] || r.status) + (r.memory_note ? ". " + r.memory_note : "."), r.status === "converged" ? "ok" : r.status === "failed" ? "err" : "warn");
+  const notDone = r.tables.filter((t) => t.class !== "done");
+  const rows = [["Status", STATUS_NAME[r.status] || r.status], ["Rounds run (cap)", r.rounds_run + " (" + r.round_cap + ")"], ["Total seconds", r.total_seconds],
+    ["Seconds to the last progress (time to converge)", r.time_to_converge === null ? "no progress" : r.time_to_converge], ["Tables done", r.tables.length - notDone.length], ["Tables not done", notDone.length],
+    ["Steps run", r.steps.filter((s) => s.outcome_class !== "skipped").length], ["Steps skipped", r.steps.filter((s) => s.outcome_class === "skipped").length],
+    ["Ignore failure memory", r.ignore_memory ? "yes" : "no"], ["Resumed from", r.resumed_from || ""]];
+  const sb = $("sumGrid").querySelector("tbody");
+  clear(sb);
+  rows.forEach(([k, v]) => sb.appendChild(el("tr", {}, [td(k), td(v, "num")])));
+  $("reportLink").textContent = "";
+  if (file) $("reportLink").appendChild(el("a", { href: "/api/runall/report?file=" + encodeURIComponent(file), text: "Download the report (" + file + ")" }));
+  const nb = $("notDoneGrid").querySelector("tbody");
+  clear(nb);
+  notDone.sort((a, b) => CLASS_ORDER.indexOf(a.class) - CLASS_ORDER.indexOf(b.class) || a.table_name.localeCompare(b.table_name)).forEach((t) => {
+    const btns = el("td", {}, ["run_table", "run_links"].map((a) => el("button", { type: "button", class: "small", "data-table": t.table_id, "data-action": a,
+      text: a === "run_table" ? "Go step" : "Links step", title: "Record that you fixed something the tool cannot see, so this step runs on the next Go" })));
+    nb.appendChild(el("tr", { class: CLASS_ROW[t.class] || null }, [td(CLASS_NAME[t.class] || t.class), td(t.table_name), td(t.causes.map((c) => c.text + (c.codes.length ? " [" + c.codes.join(", ") + "]" : "")).join("; ")), td(t.fix), btns]));
+  });
+  nb.querySelectorAll("button[data-action]").forEach((b) => b.addEventListener("click", guarded(() => retry(b.dataset.table, b.dataset.action))));
+  const kb = $("skipGrid").querySelector("tbody");
+  clear(kb);
+  r.steps.filter((s) => s.outcome_class === "skipped").forEach((s) => kb.appendChild(el("tr", {}, [td(s.round), td(s.table_name), td(ACTION_NAME[s.action] || s.action), td(s.detail)])));
+  const tb = $("timeGrid").querySelector("tbody");
+  clear(tb);
+  r.timings.forEach((t) => tb.appendChild(el("tr", {}, [td(t.round, "num"), td(t.phase || "whole round"), td(t.seconds, "num"), td(t.phase ? "" : t.progress ? "yes" : "no")])));
+  tb.appendChild(el("tr", {}, [td("", "num"), td("whole run"), td(r.total_seconds, "num"), td("")]));
+  const hb = $("heldGrid").querySelector("tbody");
+  clear(hb);
+  r.held_back.forEach((h) => hb.appendChild(el("tr", {}, [td(h.table_name), td(h.field_name), td(h.kind), td(h.through), td(h.target_table_name)])));
+  const st = $("stepGrid").querySelector("tbody");
+  clear(st);
+  r.steps.forEach((s) => st.appendChild(el("tr", { class: CLASS_ROW[s.outcome_class] || null }, [td(s.round, "num"), td(s.phase), td(s.table_name), td(ACTION_NAME[s.action] || s.action),
+    td(CLASS_NAME[s.outcome_class] || s.outcome_class), td(s.seconds, "num"), td(s.calls, "num"), td(s.calls_failed, "num"), td(s.records_done, "num"), td(s.links_set, "num"), td(s.error_codes), td(s.detail)])));
+}
+
+async function retry(table, action) {
+  if (!nameNow() || !initialsNow()) { setMsg("pageMessage", "Enter your name and initials first.", "warn"); return; }
+  const reason = window.prompt("What did you fix that the tool cannot see? (recorded with your name and initials)");
+  if (!reason) return;
+  await api("POST", "/api/runall/retry", Object.assign({ base_id: baseNow(), stage: stageNow(), table_id: table, action: action, reason: reason }, actor()));
+  setMsg("pageMessage", "Recorded: the step runs on the next Go.", "ok");
+}
+
+async function endRun() {
+  const u = ra.setup && ra.setup.unfinished;
+  if (!u) return;
+  if (!window.confirm("End run " + u.run_id + "? Only do this if you know it is not running any more.")) return;
+  await api("POST", "/api/runall/end", Object.assign({ stage: stageNow(), run_id: u.run_id, reason: $("endReason").value }, actor()));
+  setMsg("endMsg", "Run " + u.run_id + " was recorded as ended by you.", "ok");
+  $("endReason").value = "";
+  await loadSetup();
+}
+
+const guarded = (fn) => () => fn().catch((e) => { showGlobalError(e.message); applyState(); });
+async function afterConnect() { await loadKnownBases(); await loadSetup(); }
+
+startPage("runall", { afterConnect }, () => {
+  initBaseCombo();
+  $("actorName").value = recall(NAME_KEY);
+  $("actorInitials").value = recall(INITIALS_KEY);
+  $("actorName").addEventListener("input", () => { remember(NAME_KEY, nameNow()); applyState(); });
+  $("actorInitials").addEventListener("input", () => { remember(INITIALS_KEY, initialsNow()); applyState(); });
+  $("endReason").addEventListener("input", applyState);
+  $("resumeSel").addEventListener("change", applyState);
+  $("baseId").addEventListener("input", guarded(loadSetup));
+  $("stageSel").addEventListener("change", guarded(async () => { ra.proven = ""; $("planCard").hidden = true; $("resultCard").hidden = true; await loadSetup(); }));
+  $("btnProve").addEventListener("click", guarded(prove));
+  $("btnPlan").addEventListener("click", guarded(plan));
+  $("btnGo").addEventListener("click", guarded(() => start(null)));
+  $("btnResume").addEventListener("click", guarded(() => start($("resumeSel").value)));
+  $("btnEnd").addEventListener("click", guarded(endRun));
+  $("btnCancel").addEventListener("click", guarded(async () => { await api("POST", "/api/runall/cancel", actor()); $("progress").textContent = "Stopping after the current step..."; }));
+});

@@ -1,0 +1,102 @@
+"""Browser test of the Run everything page (/runall): drives the real page in Chromium against a FAKE Planning served from this script (loadtable_fixture). Fabricated tables and
+records, a fake token. Checks: the page sits in the navigation right after Git-R-Done; opening it sends nothing; production is refused on the page; the buttons unlock only after the
+Workspace check and Go only with a name and initials; Plan shows the steps and sends nothing; the confirmation names the Workspace and Cancel sends nothing; a run end to end shows
+its status, the tables not done, the timing and every step; no token or record value reaches the page; every scrolling window takes keyboard focus; no script error."""
+import json, os, sys, urllib.request
+try:
+    from playwright.sync_api import sync_playwright
+except ImportError:
+    raise SystemExit("SKIP playwright is not installed (pip install playwright; playwright install chromium)")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import loadtable_fixture as fx
+from loadtable_fixture import fake, BASE, TOKEN, DBF
+B = "http://127.0.0.1:8765"
+ok = True
+def check(n, c, x=""):
+    global ok; ok &= bool(c); print(("PASS " if c else "FAIL ") + n, "" if c else str(x)[:400])
+def post(p, b):
+    req = urllib.request.Request(B + p, method="POST", data=json.dumps(b).encode(), headers={"Content-Type": "application/json"})
+    return json.loads(urllib.request.urlopen(req).read())
+
+_handle = fake.handle
+def handle(m, path, body, auth):
+    """The shared fake has no bulk link update; this test adds it (every record accepted)."""
+    if m == "PATCH" and path.split("?")[0].endswith("/records/bulk") and auth == "Bearer " + TOKEN:
+        with fake.lock:
+            fake.reqs.append((m, path, body))
+        return 200, {"total": len(body), "results": [{"requestIndex": i, "id": x["id"]} for i, x in enumerate(body)]}
+    return _handle(m, path, body, auth)
+fake.handle = handle
+srv = fx.start()
+fx.build()
+post("/api/db/connect", {"path": DBF})
+orig = fx.set_config()
+try:
+    with sync_playwright() as p:
+        br = p.chromium.launch()
+        pg = br.new_page(viewport={"width": 1200, "height": 1000})
+        reqs, errors, dialogs = [], [], []
+        pg.on("request", lambda r: reqs.append((r.method, r.url)))
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        answer = {"accept": False}
+        def on_dialog(d):
+            dialogs.append(d.message)
+            d.accept() if answer["accept"] else d.dismiss()
+        pg.on("dialog", on_dialog)
+        starts = lambda: [u for m, u in reqs if m == "POST" and "/api/runall/start" in u]
+
+        pg.goto(B + "/runall")
+        pg.wait_for_function("document.getElementById('dbBadge').textContent.includes('connected')")
+        pg.wait_for_function("document.getElementById('wsId').textContent.trim() === 'wsDev'")
+        nav = pg.eval_on_selector_all("#sidenav .nav-label", "es => es.map(e => e.textContent)")
+        check("the page is in the navigation directly after Git-R-Done and before Migration reports, marked current",
+              nav.index("Run everything") == nav.index("\U0001F6A8 Git-R-Done") + 1 and nav[nav.index("Run everything") + 1] == "Migration reports"
+              and pg.inner_text("#sidenav a.current .nav-label") == "Run everything", nav)
+        check("opening the page sent nothing to Workfront", fake.reqs == [] and not starts())
+        check("the round cap is shown", pg.inner_text("#roundCap") == "5")
+        check("every button that sends is closed until the Workspace is checked", pg.is_disabled("#btnPlan") and pg.is_disabled("#btnGo") and pg.is_disabled("#btnResume")
+              and "Check the Workspace first" in pg.inner_text("#pageMessage"), pg.inner_text("#pageMessage"))
+        pg.select_option("#stageSel", "production")
+        pg.wait_for_function("document.getElementById('wsId').textContent.trim() === 'wsProd'")
+        check("on the production stage the page says it is not built yet and nothing can be pressed", "not built yet" in pg.inner_text("#pageMessage") and pg.is_disabled("#btnProve")
+              and pg.is_disabled("#btnGo") and fake.reqs == [], pg.inner_text("#pageMessage"))
+        pg.select_option("#stageSel", "dev")
+        pg.wait_for_function("document.getElementById('wsId').textContent.trim() === 'wsDev'")
+        pg.fill("#baseId", BASE)
+        pg.fill("#actorName", ""); pg.fill("#actorInitials", "")
+        pg.click("#btnProve")
+        pg.wait_for_function("document.getElementById('wsStatus').textContent.includes('Rehearsal Workspace')")
+        check("the Workspace check reads the Workspace once and unlocks Plan", len(fake.reqs) == 1 and fake.reqs[0][0] == "GET" and pg.is_enabled("#btnPlan"), fake.reqs)
+        check("Go stays closed without a name and initials, and says so", pg.is_disabled("#btnGo") and "name and initials" in pg.inner_text("#pageMessage"), pg.inner_text("#pageMessage"))
+        pg.click("#btnPlan")
+        pg.wait_for_selector("#planCard:not([hidden])")
+        check("Plan lists the steps and the tables by state and sends nothing", len(pg.query_selector_all("#planGrid tbody tr")) >= 4 and len(pg.query_selector_all("#planTablesGrid tbody tr")) == 4
+              and len(fake.reqs) == 1, len(pg.query_selector_all("#planGrid tbody tr")))
+        check("Plan marks the table without a saved record file as skipped, with the reason", "no saved record file" in pg.inner_text("#planGrid"))
+        pg.fill("#actorName", "Test Person"); pg.fill("#actorInitials", "TP")
+        check("Go opens with a name and initials", pg.is_enabled("#btnGo"))
+        pg.click("#btnGo")
+        check("the confirmation names the stage and the Workspace, and Cancel sends nothing", len(dialogs) == 1 and "wsDev" in dialogs[0] and "dev" in dialogs[0] and not starts() and len(fake.reqs) == 1, dialogs)
+        answer["accept"] = True
+        pg.click("#btnGo")
+        pg.wait_for_selector("#resultCard:not([hidden])", timeout=60000)
+        check("the run started once", len(starts()) == 1)
+        check("the result shows the status, the rounds and the totals", "Rounds run" in pg.inner_text("#sumGrid") and ("converged" in pg.inner_text("#resultMsg") or "stopped" in pg.inner_text("#resultMsg")),
+              pg.inner_text("#resultMsg"))
+        check("the table without a saved file is listed as not done, needing a person, with what unblocks it", "Pending" in pg.inner_text("#notDoneGrid") and "needs decision" in pg.inner_text("#notDoneGrid")
+              and "Save the table's records" in pg.inner_text("#notDoneGrid"), pg.inner_text("#notDoneGrid"))
+        check("the timing table has every phase, round and the whole run", "whole run" in pg.inner_text("#timeGrid") and "A" in pg.inner_text("#timeGrid") and "B" in pg.inner_text("#timeGrid"))
+        check("every step is in the collapsed step list", len(pg.query_selector_all("#stepGrid tbody tr")) >= 5 and not pg.eval_on_selector("#resultCard details", "d => d.open"))
+        check("the latest runs list the run", len(pg.query_selector_all("#runsGrid tbody tr")) >= 1)
+        content = pg.content()
+        check("no token and no record value reached the page", TOKEN not in content and "SECRETVALUE" not in content)
+        wins = pg.eval_on_selector_all(".tablewin", "ws => ws.map(w => [w.tabIndex, w.getAttribute('role')])")
+        check("every scrolling window takes keyboard focus", wins and all(t >= 0 and r == "region" for t, r in wins), wins)
+        pg.focus("#notDoneWin")
+        check("a window can be focused from the keyboard", pg.evaluate("document.activeElement.id") == "notDoneWin")
+        check("no script error on the page", not errors, errors)
+        br.close()
+finally:
+    open("config.json", "w", encoding="utf-8").write(orig)
+print("ALL PASS" if ok else "FAILURES")
+sys.exit(0 if ok else 1)

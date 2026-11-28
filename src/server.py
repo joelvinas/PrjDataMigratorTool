@@ -61,6 +61,8 @@ import emergency
 import emergency_links
 import emergency_report
 import migrationreports
+import orchestrator
+import orchestrator_report
 import extractcsv
 import recordload
 import rekey
@@ -1051,6 +1053,97 @@ CREATE TABLE rekey_decisions (
     UNIQUE (run_id, table_id)
 );
 CREATE INDEX idx_rekey_decisions_table ON rekey_decisions(base_id, table_id, decided_at);
+
+-- 27. The action log of the Run everything orchestrator (migration 031): the runs (written at start), their events, every step with its outcome class and input fingerprint, and a
+-- person's requests to try one step again. Only ever added to. IDs, counts, hashes, classes, error codes and short scrubbed text: no record value, no file name, no credential.
+CREATE TABLE orchestrator_runs (
+    run_id TEXT NOT NULL PRIMARY KEY,      -- R<UTC start as yyyymmddThhmmssZ>
+    run_at TIMESTAMP NOT NULL,             -- when the run started (UTC)
+    base_id TEXT NOT NULL,
+    environment TEXT NOT NULL CHECK(environment IN ('dev', 'uat', 'production')),   -- the Planning stage
+    workspace_key TEXT NOT NULL,           -- the Planning Workspace ID
+    resumed_from_run_id TEXT,              -- Resume only: the run this one continues (its finished steps are not repeated)
+    round_cap INTEGER NOT NULL,            -- the constant in force for this run (5 today)
+    ignore_memory INTEGER NOT NULL DEFAULT 0 CHECK(ignore_memory IN (0, 1)),       -- 1: "Ignore failure memory" was ticked, every step ran once
+    actor_name TEXT NOT NULL,              -- who pressed Go, as entered on the page (the app has no logins)
+    actor_initials TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_orchestrator_runs_ws ON orchestrator_runs(environment, workspace_key, run_at);
+
+CREATE TABLE orchestrator_events (
+    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    event TEXT NOT NULL CHECK(event IN ('run_started', 'round_started', 'phase_started', 'phase_finished', 'round_finished', 'cancel_requested', 'run_ended')),
+    at TIMESTAMP NOT NULL,                 -- when it happened (UTC)
+    round INTEGER,                         -- round and phase events
+    phase TEXT CHECK(phase IS NULL OR phase IN ('A', 'B')),                       -- phase events
+    seconds REAL,                          -- *_finished and run_ended: the duration, from a monotonic clock (never the wall clock)
+    status TEXT CHECK(status IS NULL OR status IN ('converged', 'stopped_no_progress', 'round_cap', 'cancelled', 'failed', 'stale', 'ended_by_person')),   -- run_ended only
+    progress INTEGER CHECK(progress IS NULL OR progress IN (0, 1)),               -- round_finished: 1 when the round loaded, linked, created or finished anything new
+    rounds_run INTEGER,                    -- run_ended: the totals
+    tables_done INTEGER,
+    tables_not_done INTEGER,
+    steps_run INTEGER,
+    steps_skipped INTEGER,
+    actor_name TEXT,                       -- cancel_requested and ended_by_person: who
+    actor_initials TEXT,
+    detail TEXT,                           -- short scrubbed text (the reason a person gave, the failure of a failed run); at most 500 characters
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (run_id) REFERENCES orchestrator_runs(run_id)
+);
+CREATE INDEX idx_orchestrator_events_run ON orchestrator_events(run_id, event_id);
+
+CREATE TABLE orchestrator_steps (
+    step_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    base_id TEXT NOT NULL,
+    environment TEXT NOT NULL CHECK(environment IN ('dev', 'uat', 'production')),  -- here as well as on the run, for the bypass index
+    workspace_key TEXT NOT NULL,
+    round INTEGER NOT NULL CHECK(round >= 1),
+    phase TEXT NOT NULL CHECK(phase IN ('A', 'B')),                                -- A: run_table (record type, fields, records); B: run_links
+    table_id TEXT NOT NULL,                -- the Airtable table
+    action TEXT NOT NULL CHECK(action IN ('run_table', 'run_links')),
+    started_at TIMESTAMP NOT NULL,         -- UTC
+    finished_at TIMESTAMP,                 -- UTC
+    seconds REAL,                          -- from a monotonic clock
+    outcome_class TEXT NOT NULL CHECK(outcome_class IN ('done', 'transient', 'waiting', 'partial', 'needs_decision', 'data', 'structural', 'cancelled', 'skipped')),
+    fingerprint TEXT NOT NULL,             -- SHA-256 (hex) over the named components below
+    fingerprint_parts_json TEXT NOT NULL,  -- JSON object, sorted keys: component name -> hash or count (never a value)
+    calls INTEGER NOT NULL DEFAULT 0,      -- Workfront calls the step made
+    calls_failed INTEGER NOT NULL DEFAULT 0,
+    records_done INTEGER NOT NULL DEFAULT 0,
+    records_waiting INTEGER NOT NULL DEFAULT 0,
+    records_failed INTEGER NOT NULL DEFAULT 0,
+    links_set INTEGER NOT NULL DEFAULT 0,
+    links_waiting INTEGER NOT NULL DEFAULT 0,
+    references_created INTEGER NOT NULL DEFAULT 0,
+    error_codes TEXT,                      -- comma list of error codes only (HTTP statuses and Planning codes), sorted
+    detail TEXT,                           -- short scrubbed text: the causes, field and table names and counts only (at most 500 characters)
+    skipped_because_run_id TEXT,           -- 'skipped' only: the run whose failure had the same fingerprint
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (run_id) REFERENCES orchestrator_runs(run_id)
+);
+CREATE INDEX idx_orchestrator_steps_bypass ON orchestrator_steps(environment, workspace_key, table_id, action, step_id);
+CREATE INDEX idx_orchestrator_steps_run ON orchestrator_steps(run_id, step_id);
+
+-- A person's "try this step again": the fix was made where the fingerprint cannot see it (a clashing name removed in Planning, a reference field deleted by hand). The latest
+-- request for a stage, Workspace, table and action is one component of that step's fingerprint, so a new request changes the fingerprint and the step runs once more. Narrower than
+-- "Ignore failure memory", which reruns every step. Who, when and why are kept (a human decision, CLAUDE.md).
+CREATE TABLE orchestrator_retry_requests (
+    request_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    requested_at TIMESTAMP NOT NULL,       -- UTC
+    base_id TEXT NOT NULL,
+    environment TEXT NOT NULL CHECK(environment IN ('dev', 'uat', 'production')),
+    workspace_key TEXT NOT NULL,
+    table_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK(action IN ('run_table', 'run_links')),
+    actor_name TEXT NOT NULL,
+    actor_initials TEXT NOT NULL,
+    reason TEXT NOT NULL,                  -- what the person fixed (scrubbed, at most 500 characters)
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_orchestrator_retry_step ON orchestrator_retry_requests(environment, workspace_key, table_id, action, request_id);
 '''
 
 
@@ -5898,6 +5991,8 @@ def api_loadtable_start(body):
             raise AppError("Confirm the table, the stage and the Workspace ID exactly as shown before anything is sent.")
         if step == "reset" and body.get("phrase") != loadreset.phrase(stage):
             raise AppError("A reset deletes records and cannot be undone. Type the exact phrase: %s" % loadreset.phrase(stage))
+    if send:
+        _ra_refuse_if_running()
     with _loadjob_lock:
         cur = LOADJOB["current"]
         if cur and cur.status == "running":
@@ -6135,6 +6230,7 @@ def api_emergency_start(body):
     with db() as conn:
         if table not in {t["table_id"] for t in _lt_call(tableload.table_choices, conn, base)}:
             raise AppError("That table is not in this base or is out of scope.", 404)
+    _ra_refuse_if_running()
     with _emjob_lock:
         cur = EMJOB["current"]
         if cur and cur.status == "running":
@@ -6167,6 +6263,7 @@ def api_emergency_links(body):
         if not conn.execute("SELECT 1 FROM load_id_map WHERE system='planning' AND kind='record_type' AND status='created' AND workfront_id IS NOT NULL AND environment=? AND workspace_key=? AND table_id=?",
                             (ctx.stage, ctx.ws, table)).fetchone():
             raise AppError("This table is not in Planning yet (%s Workspace %s). Run it with Go first." % (ctx.stage, ctx.ws), 409)
+    _ra_refuse_if_running()
     with _emjob_lock:
         cur = EMJOB["current"]
         if cur and cur.status == "running":
@@ -6238,6 +6335,7 @@ def _em_reset_common(body, send):
         for cur, what in ((EMJOB["current"], "A Git-R-Done run"), (LOADJOB["current"], "A Load a table step")):
             if cur and cur.status == "running":
                 raise AppError("%s is going (table %s). Wait for it or cancel it before resetting." % (what, cur.table_id), 409)
+        _ra_refuse_if_running()
     return base, table, ctx
 
 
@@ -6265,6 +6363,7 @@ def api_emergency_flush(body):
     if not send:
         peek.update(dry_run=True, workspace_id=ctx.ws, stage=ctx.stage)
         return _lt_out(peek)
+    _ra_refuse_if_running()
     with _emjob_lock:
         cur = EMJOB["current"]
         if cur and cur.status == "running":
@@ -6298,6 +6397,323 @@ def api_emergency_report(q):
         data = f.read()
     ctype = "text/csv; charset=utf-8" if name.endswith(".csv") else "application/x-mimearchive"
     return (data, ctype, {"Content-Disposition": 'attachment; filename="%s"' % name})
+
+
+# --------------------------------------------------------------------------
+# Run everything (/runall): every in-scope table of one base into the Workspace of one Planning stage, in rounds, until nothing more can be done (src/orchestrator.py does the work;
+# this is the HTTP and job layer). It reuses Git-R-Done's two steps and never flushes, resets, forgets, deletes a record type or decides a link direction. Production is refused
+# for now. One run at a time, and never while a Git-R-Done, Load a table or re-key job is going (those refuse to start while a run is going). The log is the action log of
+# migration 031; on a database without it the log is kept in memory for one run and the page says so. Names, counts, classes and codes only reach the browser.
+# --------------------------------------------------------------------------
+RUNALL_FILE_RE = re.compile(r"^[A-Za-z0-9_-]+\.mhtml$")
+ACTOR_NAME_MAX, ACTOR_INITIALS_MAX = 80, 10
+
+
+def runall_out_dir():
+    return os.path.join(BASE_DIR, "out", "orchestrator")
+
+
+class RunAllJob:
+    def __init__(self, base, stage, ws, db_path, name, initials, ignore_memory=False, resume_of=None):
+        self.id = str(int(time.time() * 1000))
+        self.base, self.stage, self.ws, self.db_path = base, stage, ws, db_path
+        self.name, self.initials, self.ignore_memory, self.resume_of = name, initials, bool(ignore_memory), resume_of
+        self.status, self.error, self.result, self.progress, self.run_id, self.file = "running", None, None, {}, None, None
+        self.started_at, self.finished_at, self.t0 = utc_now(), None, time.monotonic()
+        self.cancel, self.cancel_by, self.cancel_logged = threading.Event(), ("", ""), False
+
+    def set_progress(self, p):
+        self.progress = dict(p)
+
+
+RAJOB = {"current": None, "ledger": None}      # ledger: the in-memory log of the last run when the database has no log tables, so Resume works in this session
+_rajob_lock = threading.Lock()
+
+
+def _ra_live():
+    job = RAJOB["current"]
+    return job if job and job.status == "running" else None
+
+
+def _ra_refuse_if_running():
+    """Git-R-Done, Load a table and Re-key refuse to start while Run everything is going (it uses the same Workspace state)."""
+    job = _ra_live()
+    if job:
+        raise AppError("Run everything is going on the %s Workspace %s. Wait for it or cancel it first." % (job.stage, job.ws), 409)
+
+
+def _ra_stage(src):
+    stage = _em_stage(src)
+    try:
+        orchestrator.check_stage(stage)
+    except orchestrator.OrchestratorError as e:
+        raise AppError(e.message, e.status)
+    return stage
+
+
+def _ra_actor(body):
+    """The person's name and initials from the page (required for anything that writes). Plain text only."""
+    name, initials = str(body.get("actor_name") or "").strip(), str(body.get("actor_initials") or "").strip()
+    if not name or not initials:
+        raise AppError("Enter your name and initials first: they are recorded with the run.")
+    if len(name) > ACTOR_NAME_MAX or len(initials) > ACTOR_INITIALS_MAX or any(ord(c) < 32 for c in name + initials):
+        raise AppError("The name (up to %d characters) and initials (up to %d) must be plain text." % (ACTOR_NAME_MAX, ACTOR_INITIALS_MAX))
+    return name, initials
+
+
+def _ra_reason(body):
+    reason = str(body.get("reason") or "").strip()
+    if not reason or len(reason) > orchestrator.DETAIL_MAX or any(ord(c) < 32 and c not in "\n\t" for c in reason):
+        raise AppError("Give a reason in plain text (up to %d characters)." % orchestrator.DETAIL_MAX)
+    return reason
+
+
+def _ra_ledger(conn):
+    led = orchestrator.Ledger(conn)
+    if not led.persistent and RAJOB["ledger"] is not None:
+        return RAJOB["ledger"]
+    return led
+
+
+def _ra_run_view(r):
+    if not r:
+        return None
+    ended = r.get("ended") or {}
+    return {"run_id": r["run_id"], "run_at": r["run_at"], "actor_name": r["actor_name"], "actor_initials": r["actor_initials"], "ignore_memory": bool(r["ignore_memory"]),
+            "resumed_from_run_id": r["resumed_from_run_id"], "status": ended.get("status") or "unfinished", "rounds_run": ended.get("rounds_run"), "seconds": ended.get("seconds"),
+            "tables_done": ended.get("tables_done"), "tables_not_done": ended.get("tables_not_done"), "last_at": (r.get("last_event") or {}).get("at"),
+            "stale": r.get("stale"), "stale_at": r.get("stale_at")}
+
+
+def _ra_unfinished_gate(led, stage, ws):
+    """Before a Go or Resume: a run of this Workspace that has no end event is stale once its last event is STALE_HOURS old, and then the first action is to end it as stale. A newer
+    one may still be running (in another copy of the app on the same database), so the start is refused with the time it becomes stale. Returns a note, or None."""
+    if not led.persistent:
+        return None
+    u = orchestrator.unfinished_run(led, stage, ws)
+    if not u:
+        return None
+    live = _ra_live()
+    if live and live.run_id == u["run_id"]:
+        raise AppError("Run everything is already going on this Workspace (run %s). Wait for it or cancel it." % u["run_id"], 409)
+    if u["stale"]:
+        orchestrator.end_run(led, u["run_id"], "stale", detail="ended as stale before a new run: its last event (%s) was over %d hours old" % (u["last_at"], orchestrator.STALE_HOURS))
+        return "Run %s had not ended and its last event was over %d hours old, so it was recorded as stale first." % (u["run_id"], orchestrator.STALE_HOURS)
+    raise AppError("Run %s on this Workspace has not ended (its last event was at %s UTC). It may still be running in another copy of the app. It becomes stale at %s UTC; before "
+                   "then, if you know it has stopped, press End unfinished run." % (u["run_id"], u["last_at"], u["stale_at"]), 409)
+
+
+def api_runall_setup(q):
+    """The stage menu (only dev and uat can run), the round cap, whether the log is kept, the unfinished run and the latest runs of the Workspace, and the job. Never a token."""
+    out = _em_stage_setup({"allowed_stages": list(orchestrator.ALLOWED_STAGES), "round_cap": orchestrator.ROUND_CAP, "stale_hours": orchestrator.STALE_HOURS, "stage_refused": None,
+                           "persistent": None, "memory_note": None, "unfinished": None, "runs": []}, q)
+    if out["stage"] not in orchestrator.ALLOWED_STAGES:
+        out["stage_refused"] = orchestrator.PRODUCTION_REFUSED if out["stage"] == "production" else "Run everything runs on dev and uat only."
+    if STATE.get("db_path") and out.get("workspace_id"):
+        with db() as conn:
+            led = _ra_ledger(conn)
+            out["persistent"] = led.persistent
+            out["memory_note"] = None if led.persistent else orchestrator.Ledger.note_memory
+            u = orchestrator.unfinished_run(led, out["stage"], out["workspace_id"])
+            live = _ra_live()
+            if u:
+                out["unfinished"] = dict(_ra_run_view(u), live=bool(live and live.run_id == u["run_id"]))
+            out["runs"] = [_ra_run_view(r) for r in led.runs(out["stage"], out["workspace_id"], 10)]
+    out["job"] = _ra_job_view()
+    return _lt_out(out)
+
+
+def api_runall_workspace(body):
+    """Prove the stage's token and Workspace with one read (as Load a table does); the page unlocks only on success."""
+    stage = _ra_stage(body)
+    ctx = _lt_call(tableload.planning_context, CONFIG_PATH, stage, False)
+    tr = _lt_call(tableload.transport, ctx)
+    return _lt_out(tableload.workspace_status(ctx, tr))
+
+
+def api_runall_plan(q):
+    """Plan: every step round 1 would run and every step it would skip, with the reason; the tables by state; the known-good sequence. Sends nothing, writes nothing."""
+    base = _names_base(q)
+    stage = _ra_stage(q)
+    ctx = _em_context(False, stage)
+    ignore = (q.get("ignore_memory") or [""])[0] in ("1", "true")
+    with db() as conn:
+        try:
+            out = orchestrator.plan(conn, base, stage, ctx.ws, extract_dir(), ignore_memory=ignore, ledger=_ra_ledger(conn))
+        except orchestrator.OrchestratorError as e:
+            raise AppError(e.message, e.status)
+    out["ignore_memory"] = ignore
+    return _lt_out(out)
+
+
+def _ra_start(body, resume_of=None):
+    base = _names_base(body)
+    stage = _ra_stage(body)
+    name, initials = _ra_actor(body)
+    ctx = _em_context(True, stage)
+    if str(body.get("workspace_id") or "") != ctx.ws:
+        raise AppError("Confirm the Workspace ID exactly as shown before anything is sent.")
+    note = None
+    with _rajob_lock:
+        if _ra_live():
+            raise AppError("Run everything is already going (%s Workspace %s). Only one run at a time." % (RAJOB["current"].stage, RAJOB["current"].ws), 409)
+        for cur, what in ((EMJOB["current"], "A Git-R-Done job"), (LOADJOB["current"], "A Load a table step"), (RKJOB["current"], "A re-key step")):
+            if cur and cur.status == "running":
+                raise AppError("%s is going. Wait for it or cancel it before Run everything starts." % what, 409)
+        with db() as conn:
+            led = _ra_ledger(conn)
+            note = _ra_unfinished_gate(led, stage, ctx.ws)
+            if resume_of:
+                r = led.run(resume_of)
+                if not r or r["environment"] != stage or r["workspace_key"] != ctx.ws:
+                    raise AppError("There is no run %s to resume on this stage and Workspace%s." % (resume_of, "" if led.persistent else " in this session (the log is kept in memory only)"), 404)
+            try:
+                orchestrator.tables_in_order(conn, base)
+            except orchestrator.OrchestratorError as e:
+                raise AppError(e.message, e.status)
+        job = RunAllJob(base, stage, ctx.ws, STATE["db_path"], name, initials, body.get("ignore_memory") is True, resume_of)
+        RAJOB["current"] = job
+    threading.Thread(target=_run_runall_job, args=(job,), daemon=True).start()
+    return {"started": True, "job_id": job.id, "note": note}
+
+
+def api_runall_start(body):
+    """Go: needs the person's name and initials and the Workspace ID as shown. Optional ignore_memory true runs every step once."""
+    return _ra_start(body)
+
+
+def api_runall_resume(body):
+    """Resume a run that was cancelled, failed or ended (stale or by a person): the steps it finished with the same inputs are not repeated."""
+    rid = str(body.get("run_id") or "").strip()
+    if not ID_SAFE_RE.match(rid):
+        raise AppError("Choose the run to resume.")
+    return _ra_start(body, resume_of=rid)
+
+
+def api_runall_cancel(body):
+    job = _ra_live()
+    if not job:
+        raise AppError("No Run everything run is going.")
+    job.cancel_by = (str(body.get("actor_name") or "").strip()[:ACTOR_NAME_MAX], str(body.get("actor_initials") or "").strip()[:ACTOR_INITIALS_MAX])
+    job.cancel.set()
+    return {"cancelling": True}
+
+
+def api_runall_end(body):
+    """End an unfinished run that is not going in this app (the app stopped): adds its run_ended event, status ended_by_person, with who and why. Nothing else is touched."""
+    stage = _ra_stage(body)
+    name, initials = _ra_actor(body)
+    reason = _ra_reason(body)
+    ctx = _em_context(False, stage)
+    rid = str(body.get("run_id") or "").strip()
+    with db() as conn:
+        led = _ra_ledger(conn)
+        u = orchestrator.unfinished_run(led, stage, ctx.ws)
+        if not u or u["run_id"] != rid:
+            raise AppError("Run %s is not the unfinished run of this Workspace." % rid, 404)
+        live = _ra_live()
+        if live and live.run_id == rid:
+            raise AppError("That run is going in this app: cancel it instead.", 409)
+        orchestrator.end_run(led, rid, "ended_by_person", name, initials, reason)
+    return {"ended": True, "run_id": rid}
+
+
+def api_runall_retry(body):
+    """A person's Try again for one step whose fix the fingerprint cannot see (a clashing name removed in Planning): recorded with who, when and why; the step runs on the next Go."""
+    base = _names_base(body)
+    stage = _ra_stage(body)
+    name, initials = _ra_actor(body)
+    reason = _ra_reason(body)
+    table, action = str(body.get("table_id") or "").strip(), str(body.get("action") or "")
+    if not ID_SAFE_RE.match(table) or action not in orchestrator.ACTIONS:
+        raise AppError("Choose the table and the step to try again.")
+    ctx = _em_context(False, stage)
+    with db() as conn:
+        led = _ra_ledger(conn)
+        if not led.persistent:
+            raise AppError("Try again needs the Run everything log (migration 031) in this database; without it nothing is remembered between runs, so just press Go.", 409)
+        rid = led.add_retry(base, stage, ctx.ws, table, action, name, initials, reason)
+    return {"recorded": True, "request_id": rid}
+
+
+def _ra_job_view():
+    job = RAJOB["current"]
+    if not job:
+        return None
+    p = dict(job.progress)
+    p["elapsed_seconds"] = round((time.monotonic() - job.t0) if job.status == "running" else ((job.result or {}).get("total_seconds") or 0), 1)
+    return {"id": job.id, "base_id": job.base, "stage": job.stage, "workspace_id": job.ws, "status": job.status, "error": job.error, "run_id": job.run_id, "started_at": job.started_at,
+            "finished_at": job.finished_at, "progress": p, "resume_of": job.resume_of, "ignore_memory": job.ignore_memory, "result": job.result, "file": job.file}
+
+
+def api_runall_status(_q=None):
+    return _lt_out({"job": _ra_job_view()})
+
+
+def api_runall_report(q):
+    name = (q.get("file") or [""])[0]
+    if not RUNALL_FILE_RE.match(name):
+        raise AppError("Not a report file name.", 404)
+    path = os.path.join(runall_out_dir(), name)
+    if not os.path.isfile(path):
+        raise AppError("That report file does not exist (it may have been deleted).", 404)
+    with open(path, "rb") as f:
+        data = f.read()
+    return (data, "application/x-mimearchive", {"Content-Disposition": 'attachment; filename="%s"' % name})
+
+
+def _ra_slim(res):
+    """The run result for the browser: the step rows without their fingerprint parts (they are in the log)."""
+    out = dict(res)
+    out["steps"] = [{k: v for k, v in s.items() if k not in ("fingerprint_parts_json",)} for s in res["steps"]]
+    return out
+
+
+def _run_runall_job(job):
+    secrets = _lt_secrets()
+    redact = lambda t: scrub(loadconfig.redact(t, secrets))
+    try:
+        ctx = _em_context(True, job.stage)
+        tr = tableload.transport(ctx)
+        ws = tableload.workspace_status(ctx, tr)                     # one read of the Workspace before anything is sent
+        if not ws["ok"]:
+            raise AppError(ws["problem"])
+        cfg, _problem = load_config()
+        base_name = next((b.get("name") for b in cfg["bases"] if b.get("baseId") == job.base), "") or ""
+
+        def after(action, res):
+            res["workspace_name"], res["base_name"] = ws["name"] or "", base_name
+            if action == "run_table":
+                return emergency_report.write_reports(res, emergency_out_dir(), to_mhtml, REPORT_CSS, (), redact)
+            return emergency_report.write_links_reports(res, emergency_out_dir(), to_mhtml, REPORT_CSS, redact)
+        with db(job.db_path) as conn:
+            led = _ra_ledger(conn) if job.resume_of else orchestrator.Ledger(conn)
+            run = orchestrator.Run(conn, job.base, ctx, tr, extract_dir(), job.name, job.initials, ledger=led, ignore_memory=job.ignore_memory, resume_of=job.resume_of,
+                                   progress=job.set_progress, after_step=after)
+
+            def stop():
+                if job.cancel.is_set() and not job.cancel_logged and run.run_id:
+                    job.cancel_logged = True
+                    run.ledger.event(run.run_id, "cancel_requested", actor_name=job.cancel_by[0] or None, actor_initials=job.cancel_by[1] or None)
+                return job.cancel.is_set()
+            run.stop = stop
+            job.run_id = run.start()
+            res = run.go()
+            if not led.persistent:
+                RAJOB["ledger"] = led
+        res["workspace_name"], res["base_name"] = ws["name"] or "", base_name
+        job.file = orchestrator_report.write_report(res, runall_out_dir(), to_mhtml, REPORT_CSS, redact)
+        job.result = _lt_out(_ra_slim(res))
+        job.status = {"cancelled": "cancelled", "failed": "failed"}.get(res["status"], "done")
+        if res["status"] == "failed":
+            job.error = loadconfig.redact(res.get("error") or "The run failed.", secrets)
+    except (AppError, orchestrator.OrchestratorError, emergency.EmergencyError) as e:
+        job.status, job.error = "failed", loadconfig.redact(getattr(e, "message", str(e)), secrets)
+    except Exception as e:
+        job.status, job.error = "failed", "Unexpected error: " + loadconfig.redact(loadrun.scrub(e), secrets)
+        print(loadconfig.redact(scrub(traceback.format_exc()), secrets), file=sys.stderr)
+    finally:
+        job.finished_at = utc_now()
 
 
 # --------------------------------------------------------------------------
@@ -6367,6 +6783,7 @@ def _rekey_start(kind, body, actor="", reason="", table_ids=()):
         for cur, what in ((RKJOB["current"], "A re-key step"), (EMJOB["current"], "A Git-R-Done run"), (LOADJOB["current"], "A Load a table step")):
             if cur and cur.status == "running":
                 raise AppError("%s is going. Wait for it or cancel it first." % what, 409)
+        _ra_refuse_if_running()
         job = RekeyJob(kind, base, ctx.ws, STATE["db_path"], actor, reason, table_ids, stage=ctx.stage, production_phrase=phrase)
         RKJOB["current"] = job
     threading.Thread(target=_run_rekey_job, args=(job,), daemon=True).start()
@@ -7117,12 +7534,12 @@ HTML ="text/html; charset=utf-8"
 JS = "application/javascript; charset=utf-8"
 # Fixed list: a request path maps to one named file under web/ (pages/, js/, css/). Nothing from the request is ever joined into a file path.
 STATIC = {"/": ("pages/setup.html", HTML), "/setup": ("pages/setup.html", HTML),
-          "/stage1": ("pages/stage1.html", HTML), "/stage2": ("pages/stage2.html", HTML), "/stage3": ("pages/stage3.html", HTML), "/names": ("pages/names.html", HTML), "/datatypes": ("pages/datatypes.html", HTML), "/lookups": ("pages/lookups.html", HTML), "/postman": ("pages/postman.html", HTML), "/load": ("pages/load.html", HTML), "/loadtable": ("pages/loadtable.html", HTML), "/emergency": ("pages/emergency.html", HTML), "/rekey": ("pages/rekey.html", HTML), "/reports": ("pages/reports.html", HTML), "/corefields": ("pages/corefields.html", HTML), "/extractcsv": ("pages/extractcsv.html", HTML),
+          "/stage1": ("pages/stage1.html", HTML), "/stage2": ("pages/stage2.html", HTML), "/stage3": ("pages/stage3.html", HTML), "/names": ("pages/names.html", HTML), "/datatypes": ("pages/datatypes.html", HTML), "/lookups": ("pages/lookups.html", HTML), "/postman": ("pages/postman.html", HTML), "/load": ("pages/load.html", HTML), "/loadtable": ("pages/loadtable.html", HTML), "/emergency": ("pages/emergency.html", HTML), "/runall": ("pages/runall.html", HTML), "/rekey": ("pages/rekey.html", HTML), "/reports": ("pages/reports.html", HTML), "/corefields": ("pages/corefields.html", HTML), "/extractcsv": ("pages/extractcsv.html", HTML),
           "/log": ("pages/log.html", HTML),
           "/calcfields": ("pages/calcfields.html", HTML), "/calcfields.js": ("js/calcfields.js", JS),
           "/style.css": ("css/style.css", "text/css; charset=utf-8"),
           "/common.js": ("js/common.js", JS), "/setup.js": ("js/setup.js", JS),
-          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/rekey.js": ("js/rekey.js", JS), "/reports.js": ("js/reports.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
+          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/runall.js": ("js/runall.js", JS), "/rekey.js": ("js/rekey.js", JS), "/reports.js": ("js/reports.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
 REDIRECTS = {"/index.html": "/"}  # the old single page; Setup is the home page now
 
 GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/schema": api_schema_view,
@@ -7146,7 +7563,7 @@ GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/
               "/api/corefields/setup": api_corefields_setup, "/api/corefields/state": api_corefields_state, "/api/corefields/template.csv": api_corefields_template,
               "/api/corefields/crosswalk.csv": api_corefields_crosswalk, "/api/corefields/report": api_corefields_report,
               "/api/calcfields/setup": api_calcfields_setup, "/api/calcfields/forms/template.csv": api_calcfields_forms_template, "/api/calcfields/push/status": api_calcfields_push_status, "/api/calcfields/runs": api_calcfields_runs, "/api/calcfields/report": api_calcfields_report, "/api/calcfields/report.csv": api_calcfields_report_csv,
-              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
+              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
               "/api/reports/setup": api_reports_setup, "/api/reports/overview.html": api_reports_overview, "/api/reports/bundle.zip": api_reports_bundle}
 POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_create,
                "/api/schema/ingest": api_schema_ingest, "/api/schema/discard": api_schema_discard, "/api/depgraph/recompute": api_depgraph_recompute, "/api/links/directions/sync": api_link_directions_sync, "/api/records/register": api_records_register, "/api/core/object-type": api_core_object_type, "/api/core/parent": api_core_parent, "/api/field-writers/decide": api_field_writers_decide, "/api/field-writers/validate": api_field_writers_validate, "/api/links/directions/decide": api_link_directions_decide,
@@ -7155,7 +7572,7 @@ POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_creat
                "/api/calcfields/preflight": api_calcfields_preflight, "/api/calcfields/forms/upload": api_calcfields_forms_upload, "/api/calcfields/form/check": api_calcfields_form_check,
                "/api/calcfields/push": api_calcfields_push, "/api/calcfields/push/cancel": api_calcfields_push_cancel, "/api/calcfields/approve": api_calcfields_approve,
                "/api/corefields/scan": api_corefields_scan, "/api/corefields/create": api_corefields_create, "/api/corefields/reset": api_corefields_reset, "/api/corefields/cancel": api_corefields_cancel,
-               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
+               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
                "/api/forms/save": api_forms_save, "/api/forms/preview": api_forms_preview,
                "/api/automations/save": api_automations_save,
                "/api/names/preview": api_names_preview, "/api/datatypes/apply": api_datatypes_apply, "/api/lookups/assign": api_lookups_assign, "/api/lookups/unassign": api_lookups_unassign, "/api/lookups/rename": api_lookups_rename, "/api/lookups/delete": api_lookups_delete, "/api/datatypes/default": api_datatypes_default,
