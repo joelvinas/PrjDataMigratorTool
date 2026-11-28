@@ -5,7 +5,9 @@ A Go run does, for one table of one base, in the Workspace of the Planning stage
     1  create the Planning record type (or reuse the one the database already maps to the table)
     2  for each field, in sorted order: skip links and attachments, and hold back every field whose value comes through a link (a lookup, a rollup, a count, a formula that reads a link: see linkdeps.py; it is never loaded as text, and a person creates the lookup in Planning once the links are set); send arrays as raw JSON text in a PRE- field (a multiple select with distinct options is a real multi-select; so is a lookup of a select field, as a snapshot of its values); otherwise try the real Planning type, and when Planning
        refuses it create a text field named PRE-<field name> (long text when the longest value is over 255 characters, up to 20 long-text fields per record type)
-    3  load the records (records pass only; the links are set by the links pass, emergency_links.py, once the tables they point to are loaded)
+    3  load the records (records pass only; the links are set by the links pass, emergency_links.py, once the tables they point to are loaded). On a record type an earlier run made,
+       the records this tool mapped are first checked against Planning (tableflush.reconcile): one that is gone (flushed, or deleted by hand) is forgotten and loaded again, and
+       the links that pointed at it are reopened for the links pass. Only the records with no marker are sent, so a rerun never loads a record twice.
     4  report: the result on screen, a CSV and two MHTML reports (see emergency_report.py)
 A calculated (formula) field is translated to a Planning formula (planformula.py) and created AFTER every other field, each after the formulas it reads; one that cannot be translated, reads a multi-select or link, or is refused by Planning becomes PRE- text. One that reads fields of ANOTHER table not yet in Planning is held back (not created, not text) so a later run builds it; the pre-check (formula_precheck) tells the person which tables to run first.
 A failing field or record never stops the run. Only a record type that cannot be created ends it, because nothing can follow.
@@ -34,6 +36,7 @@ import planformula as pf
 import planningtransport as pt
 import recordload as rl
 import recordmap as rm
+import tableflush as tf
 import typemap as tm
 
 STAGE = "dev"                  # the stage a request uses when it names none; the page offers every stage defined in config.json
@@ -727,6 +730,21 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
     else:
         calls.phase, calls.field_id = "records", None
         tr.http.record_text = False
+        if reused_before:
+            # The records this tool loaded may have been flushed or deleted in Planning since: forget the ones Planning no longer has, so only they are loaded again (tableflush.py).
+            calls.phase = "check"
+            progress({"phase": "check", "message": "Checking that the records this tool loaded are still in Planning"})
+            try:
+                rc = tf.reconcile(conn, base_id, table_id, env.name, ctx.ws, tr, rt_id, extract_dir)
+                result["records"]["reconcile"] = rc
+                if rc["missing"]:
+                    notes.append("%d record(s) this tool had loaded are no longer in Planning, so they were loaded again%s." % (rc["missing"], "; the links of %d record(s) in %s will be set again by the links pass"
+                                 % (sum(x["reopened"] for x in rc["reopened"]), ", ".join(x["name"] for x in rc["reopened"])) if rc["reopened"] else ""))
+                if rc["note"]:
+                    notes.append(rc["note"])
+            except Exception as e:
+                notes.append("Whether the records this tool loaded are still in Planning could not be checked (%s); the records were loaded as this tool's map says." % lr.scrub(e))
+            calls.phase = "records"
         try:
             rm.register(conn, base_id, table_id, [r.get("id") for r in records if isinstance(r, dict)])
             before = len(rm.pending_records(conn, base_id, table_id, "records", env.name, "planning", ctx.ws))
