@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run everything - Migration Control Plane</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body data-page="runall">
+<header class="topbar">
+  <h1>Airtable &rarr; Workfront Planning: migration control plane</h1>
+  <div class="badges">
+    <span id="tokenBadge" class="badge">Token: checking...</span>
+    <span id="dbBadge" class="badge">Database: not connected</span>
+  </div>
+</header>
+<div class="shell">
+<nav id="sidenav" class="sidenav" aria-label="Pages"></nav>
+<div class="content">
+<div id="setupBanner" class="banner error" hidden></div>
+<div id="globalError" class="banner error" hidden></div>
+<div id="dbNotice" class="banner warn" hidden>No database is connected. <a href="/setup">Connect one on Setup</a> first; this page needs it.</div>
+<div id="memoryNote" class="banner warn" hidden></div>
+<main>
+<section class="card context" id="ctxCard">
+  <h2>Run everything</h2>
+  <p class="hint">Takes <strong>every in-scope table</strong> of the base into the Workspace of the Planning stage you pick, and keeps going until nothing more can be done. It works in <strong>rounds</strong> (at most <strong id="roundCap">5</strong>). In each round, <strong>phase A</strong> runs Git-R-Done's Go for every table that is not done (record type, fields and records, no links), and then <strong>phase B</strong> runs the links pass for every table with link fields. Later rounds run again only what was waiting, busy or partly done, or whose inputs changed. A round that makes no progress ends the run.</p>
+  <p class="hint">A step that fails never stops the run. Each step ends in one class: <strong>done</strong>, <strong>transient</strong> (Planning was busy: tried again), <strong>waiting</strong> or <strong>partial</strong> (something it needs is not in Planning yet: tried again), <strong>needs decision</strong> (a person must decide, for example a link pair's direction), <strong>data</strong> (Planning refused a value or type) or <strong>structural</strong> (repeating cannot help, for example a link to an out-of-scope table). <strong>Failure memory:</strong> a step that ended needs decision, data or structural is skipped on the next run while its inputs are the same, and runs again as soon as one changes. Tick <em>Ignore failure memory</em> to run every step once anyway.</p>
+  <p class="hint">Run everything only creates and loads. It never flushes, resets, forgets, deletes a record type or decides a link direction: flush on Git-R-Done by hand, then press Go here. It reads the saved record files only (no Airtable call). The production stage is not built yet.</p>
+  <div class="formgrid">
+    <label for="stageSel">Planning stage</label>
+    <div class="cell"><select id="stageSel"><option value="">(none defined)</option></select></div>
+    <label for="wsId">Workspace ID (from config.json)</label>
+    <div class="cell"><output id="wsId" class="wsid" aria-live="polite">(not read yet)</output> <button id="btnProve" type="button">Check the Workspace</button> <span id="wsStatus" class="hint" aria-live="polite"></span></div>
+    <label for="baseId">Base ID</label>
+    <div class="combo" id="baseCombo">
+      <input id="baseId" type="text" role="combobox" aria-expanded="false" aria-controls="baseMenu" placeholder="Choose a base or type an ID (appXXXXXXXXXXXXXX)" autocomplete="off">
+      <button id="baseToggle" type="button" aria-label="Show bases from config.json">&#9662;</button>
+      <ul id="baseMenu" class="combo-menu" role="listbox" hidden></ul>
+    </div>
+    <label for="actorName">Your name</label>
+    <div class="cell"><input id="actorName" type="text" maxlength="80" autocomplete="name"></div>
+    <label for="actorInitials">Your initials</label>
+    <div class="cell"><input id="actorInitials" type="text" maxlength="10" size="6"> <span class="hint">Both are recorded with the run, a cancel, an end and a Try again.</span></div>
+    <span></span>
+    <div class="cell"><label><input id="ignoreMem" type="checkbox"> Ignore failure memory (run every step once, even one that failed before with the same inputs)</label></div>
+    <span></span>
+    <div class="cell">
+      <button id="btnPlan" type="button" disabled>Plan (sends nothing)</button>
+      <button id="btnGo" type="button" class="primary" disabled>Go</button>
+      <select id="resumeSel" aria-label="Run to resume"><option value="">Run to resume...</option></select>
+      <button id="btnResume" type="button" disabled>Resume</button>
+      <button id="btnCancel" type="button" hidden>Cancel</button>
+    </div>
+  </div>
+  <div id="pageMessage" class="msg" aria-live="polite"></div>
+  <div id="progress" class="hint" aria-live="polite"></div>
+</section>
+
+<section class="card" id="unfinishedCard" hidden>
+  <h2>Unfinished run</h2>
+  <p id="unfinishedText" class="hint"></p>
+  <div class="row">
+    <label for="endReason">Why you are ending it</label>
+    <input id="endReason" type="text" maxlength="500" size="50">
+    <button id="btnEnd" type="button">End unfinished run</button>
+  </div>
+  <div id="endMsg" class="msg" aria-live="polite"></div>
+</section>
+
+<section class="card" id="planCard" hidden aria-live="polite">
+  <h2>Plan</h2>
+  <p class="hint">What round 1 of a Go would do now. Nothing was sent and nothing was written. Later rounds depend on what round 1 achieves.</p>
+  <div id="planMsg" class="msg"></div>
+  <h3>Steps</h3>
+  <div class="tablewin" id="planWin"><table id="planGrid" class="grid compact">
+    <thead><tr><th class="num">#</th><th>Phase</th><th>Table</th><th>Step</th><th>Runs?</th><th>Why not / what changed</th></tr></thead><tbody></tbody>
+  </table></div>
+  <h3>Tables by state</h3>
+  <div class="tablewin" id="planTablesWin"><table id="planTablesGrid" class="grid compact">
+    <thead><tr><th>Table</th><th>State</th><th class="num">Link fields</th><th>Why another pass</th></tr></thead><tbody></tbody>
+  </table></div>
+  <h3>Known-good sequence (from earlier runs on this Workspace)</h3>
+  <div class="tablewin" id="knownWin"><table id="knownGrid" class="grid compact">
+    <thead><tr><th class="num">Round</th><th>Phase</th><th>Table</th><th>Step</th><th>Done in run</th></tr></thead><tbody></tbody>
+  </table></div>
+  <p id="alwaysSkipped" class="hint"></p>
+</section>
+
+<section class="card" id="resultCard" hidden aria-live="polite">
+  <h2>Result</h2>
+  <div id="resultMsg" class="msg"></div>
+  <div class="tablewin fit" id="sumWin"><table id="sumGrid" class="grid compact">
+    <thead><tr><th>What</th><th class="num">Value</th></tr></thead><tbody></tbody>
+  </table></div>
+  <p id="reportLink" class="hint"></p>
+  <h3>Tables not done (needs decision first)</h3>
+  <div class="tablewin" id="notDoneWin"><table id="notDoneGrid" class="grid compact">
+    <thead><tr><th>Class</th><th>Table</th><th>Causes</th><th>What unblocks it</th><th>Try again</th></tr></thead><tbody></tbody>
+  </table></div>
+  <h3>Skipped steps</h3>
+  <div class="tablewin" id="skipWin"><table id="skipGrid" class="grid compact">
+    <thead><tr><th>Round</th><th>Table</th><th>Step</th><th>Why</th></tr></thead><tbody></tbody>
+  </table></div>
+  <h3>Timing</h3>
+  <div class="tablewin fit" id="timeWin"><table id="timeGrid" class="grid compact">
+    <thead><tr><th class="num">Round</th><th>Phase</th><th class="num">Seconds</th><th>Progress</th></tr></thead><tbody></tbody>
+  </table></div>
+  <h3>Fields a person creates in Planning (held back)</h3>
+  <div class="tablewin" id="heldWin"><table id="heldGrid" class="grid compact">
+    <thead><tr><th>Table</th><th>Field</th><th>Kind</th><th>Through link</th><th>Reads table</th></tr></thead><tbody></tbody>
+  </table></div>
+  <details>
+    <summary><strong>Every step</strong> (the run's part of the log)</summary>
+    <div class="tablewin" id="stepWin"><table id="stepGrid" class="grid compact">
+      <thead><tr><th class="num">Round</th><th>Phase</th><th>Table</th><th>Step</th><th>Class</th><th class="num">Seconds</th><th class="num">Calls</th><th class="num">Failed calls</th><th class="num">Records</th><th class="num">Links set</th><th>Codes</th><th>Detail</th></tr></thead><tbody></tbody>
+    </table></div>
+  </details>
+</section>
+
+<section class="card" id="runsCard" hidden>
+  <h2>Latest runs on this Workspace</h2>
+  <div class="tablewin" id="runsWin"><table id="runsGrid" class="grid compact">
+    <thead><tr><th>Run</th><th>Started (UTC)</th><th>Who</th><th>Status</th><th class="num">Rounds</th><th class="num">Seconds</th><th class="num">Tables done</th><th class="num">Not done</th><th>Resumes</th></tr></thead><tbody></tbody>
+  </table></div>
+</section>
+</main>
+</div>
+</div>
+<script src="/common.js"></script>
+<script src="/runall.js"></script>
+</body>
+</html>
