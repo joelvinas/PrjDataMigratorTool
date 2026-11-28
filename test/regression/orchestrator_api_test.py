@@ -84,8 +84,9 @@ try:
     s, r = get("/api/runall/plan?base_id=" + BASE + "&stage=production")
     check("Plan refuses production", s == 400 and "not built yet" in r["error"])
 
+    job0 = get("/api/runall/status")[1]["job"]          # an earlier suite on this server may have left a finished job
     s, r = post("/api/runall/start", {"base_id": BASE, "stage": "dev", "workspace_id": "wsDev"})
-    check("Go without a name and initials is refused and no job starts", s == 400 and "name and initials" in r["error"] and get("/api/runall/status")[1]["job"] is None, (s, r))
+    check("Go without a name and initials is refused and no job starts", s == 400 and "name and initials" in r["error"] and get("/api/runall/status")[1]["job"] == job0, (s, r))
     s, r = go(stage="production", workspace_id="wsProd")
     check("Go on production is refused", s == 400 and "not built yet" in r["error"] and len(fake.reqs) == n0)
     s, r = go(workspace_id="wsOther")
