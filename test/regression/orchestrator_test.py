@@ -269,6 +269,41 @@ check("the round cap of 5 is honored: the run ends with round_cap after 5 rounds
       (rcap["status"], rcap["rounds_run"]))
 check("time to converge is the end of the last round that made progress", rcap["time_to_converge"] is not None and rcap["time_to_converge"] <= rcap["total_seconds"] + 0.001)
 
+# ---- 13. the progress meter: work units, filling within a step, the goal, the time left
+now = {"t": 0.0}
+m = oc.Meter(lambda: now["t"], 5)
+m.start_round(1, 0)
+m.start_phase("A", {"tX": 3, "tY": 5}, b_estimate=4)
+check("the goal at the start of phase A is phase A plus the estimate of phase B", m.goal_total == 12 and m.snapshot()["goal_pct"] == 0 and m.snapshot()["phase_records_total"] == 6)
+m.begin_step(3); m.tick({"phase": "records", "done": 1, "total": 2})
+s1 = m.snapshot()
+check("a step fills in while it runs, from the records sent", s1["phase_pct"] == 12.5 and s1["phase_records_done"] == 1 and s1["eta_seconds"] is None, s1)
+m.tick({"phase": "records", "done": 99, "total": 2})
+check("the share inside a step never passes the step's own units", m.snapshot()["phase_pct"] == 25.0)
+m.end_step(); now["t"] = 30.0
+m.begin_step(5); m.end_step()
+s2 = m.snapshot()
+check("after phase A the blue bar is full and the yellow shows the share of the goal", s2["phase_pct"] == 100.0 and s2["goal_pct"] == round(100.0 * 8 / 12, 1) and s2["phase_tables_done"] == 2, s2)
+check("the time left is estimated from this run's pace once it has gone long enough", s2["eta_seconds"] == 15, s2["eta_seconds"])
+m.start_phase("B", {"tX": 2})
+check("phase B replaces the estimate with the real count, so the goal can move", m.goal_total == 10 and m.snapshot()["phase_pct"] == 0)
+m.begin_step(2); m.tick({"phase": "links", "done": 1, "total": 1}); m.end_step(); m.finish()
+check("at the end both bars are full and no time is left to estimate", m.snapshot()["goal_pct"] == 100.0 and m.snapshot()["phase_pct"] == 100.0 and m.snapshot()["eta_seconds"] is None)
+
+dbp, ex = setup("meter")
+conn = sqlite3.connect(dbp); conn.row_factory = sqlite3.Row
+ctx = tl.planning_context(cfg, "dev", True); tr = tl.transport(ctx, opener=of.Fake()); tr.http.sleep = lambda s: None
+mrun = oc.Run(conn, of.BASE, ctx, tr, ex, "Test Person", "TP", batch=1)
+snaps = []
+mrun.progress = lambda p: snaps.append(mrun.meter.snapshot())
+mres = mrun.go(); conn.close()
+a_snaps = [x for x in snaps if x["phase"] == "A"]
+check("a real run: phase A counts the records of the four tables from the Stage 1 profile before they are registered (8: the profile says Gamma has 2, its file holds 1) and fills as they are sent", a_snaps and a_snaps[0]["phase_records_total"] == 8 and a_snaps[0]["phase_tables_total"] == 4
+      and max(x["phase_records_done"] for x in a_snaps) >= 6, [(x["phase_records_done"], x["phase_records_total"]) for x in a_snaps][:12])
+check("every reading is a share from 0 to 100, and the whole-run bar never goes back within a round", all(0 <= x["phase_pct"] <= 100 and 0 <= x["goal_pct"] <= 100 for x in snaps)
+      and all(b["goal_pct"] >= a["goal_pct"] for a, b in zip(snaps, snaps[1:]) if a["round"] == b["round"]), [x["goal_pct"] for x in snaps])
+check("at the end of the run the meter is full", mres["status"] == "converged" and mrun.meter.snapshot()["goal_pct"] == 100.0)
+
 shutil.rmtree(tmp, ignore_errors=True)
 print("ALL PASS" if ok else "FAILURES")
 sys.exit(0 if ok else 1)

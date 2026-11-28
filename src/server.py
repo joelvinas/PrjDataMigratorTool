@@ -6656,7 +6656,7 @@ def _ra_job_view():
     p["elapsed_seconds"] = round((time.monotonic() - job.t0) if job.status == "running" else ((job.result or {}).get("total_seconds") or 0), 1)
     return {"id": job.id, "base_id": job.base, "stage": job.stage, "workspace_id": job.ws, "status": job.status, "error": job.error, "run_id": job.run_id, "started_at": job.started_at,
             "finished_at": job.finished_at, "progress": p, "resume_of": job.resume_of, "ignore_memory": job.ignore_memory, "result": job.result, "file": job.file,
-            "live_steps": _ra_live_steps(job)}
+            "live_steps": _ra_live_steps(job), "meter": job.run.meter.snapshot() if job.run is not None and job.status == "running" else None}
 
 
 def api_runall_status(_q=None):

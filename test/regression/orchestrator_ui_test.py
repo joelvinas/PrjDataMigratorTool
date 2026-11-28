@@ -81,11 +81,19 @@ try:
         fake.delay = 0.3                                       # slow the record creates so the live table can be seen while the run goes
         pg.click("#btnGo")
         pg.wait_for_function("document.querySelectorAll('#liveGrid tbody tr').length >= 1 && !document.getElementById('liveCard').hidden", timeout=30000)
+        pg.wait_for_selector("#xpWrap:not([hidden])", timeout=30000)
+        blue, yellow = pg.query_selector("#xpBlue").bounding_box(), pg.query_selector("#xpYellow").bounding_box()
+        check("the progress meter shows while the run goes: blue (current phase) sits above yellow (whole run)", blue and yellow and blue["y"] + blue["height"] <= yellow["y"] + 0.5
+              and pg.get_attribute("#xpBlue", "role") == "progressbar" and pg.get_attribute("#xpYellow", "role") == "progressbar", (blue, yellow))
+        check("the bars are blue and yellow", "61, 142, 240" in pg.eval_on_selector("#xpBlueFill", "e => getComputedStyle(e).backgroundImage")
+              and "242, 194, 48" in pg.eval_on_selector("#xpYellowFill", "e => getComputedStyle(e).backgroundImage"))
+        check("each bar reports its share to assistive technology and says what it counts", 0 <= int(pg.get_attribute("#xpBlue", "aria-valuenow")) <= 100
+              and "Round 1 of at most 5" in pg.inner_text("#xpBlueText") and "Whole run" in pg.inner_text("#xpYellowText"), (pg.inner_text("#xpBlueText"), pg.inner_text("#xpYellowText")))
         check("while the run goes, the steps finished so far are listed live with their class and a summary", "Go (record type, fields, records)" in pg.inner_text("#liveGrid")
               and "step(s) finished" in pg.inner_text("#liveSummary") and pg.is_hidden("#resultCard"), pg.inner_text("#liveSummary"))
         pg.wait_for_selector("#resultCard:not([hidden])", timeout=60000)
         fake.delay = 0.0
-        check("when the run ends the live table is hidden and the result takes its place", pg.is_hidden("#liveCard"))
+        check("when the run ends the live table and the meter are hidden and the result takes their place", pg.is_hidden("#liveCard") and pg.is_hidden("#xpWrap"))
         check("the run started once", len(starts()) == 1)
         check("the result shows the status, the rounds and the totals", "Rounds run" in pg.inner_text("#sumGrid") and ("converged" in pg.inner_text("#resultMsg") or "stopped" in pg.inner_text("#resultMsg")),
               pg.inner_text("#resultMsg"))

@@ -493,6 +493,67 @@ def detail_of(causes):
     return _clip("; ".join("%s: %s%s" % (c["class"], c["text"], " [%s]" % ", ".join(c["codes"]) if c["codes"] else "") for c in causes)) or None
 
 
+# ------------------------------------------------------------------ the progress meter (two bars on the page: the current phase, and the whole run as known so far)
+class Meter(object):
+    """How far the run is, in WORK UNITS: one per step, plus the records the step still has to handle (records to load in phase A, records whose links to set in phase B),
+    counted from the database when the phase starts. A step's units fill in while it runs, from the progress the loader already reports (records sent, link batches sent).
+    The GOAL is the work known so far: at the start of each round it is what is done plus that round's phase A and an estimate of its phase B (the tables with links that are
+    not done), and at the start of phase B the estimate is replaced by the real count. Later rounds are not known in advance, so the goal can grow when one starts.
+    The time left is an estimate from this run's own pace (elapsed time per unit done). Read from another thread through snapshot(); counts only, never a value."""
+    MIN_PACE_SECONDS = 10                         # no time estimate before the run has gone this long
+    MIN_PACE_SHARE = 0.02                         # ... or before this share of the goal is done
+
+    def __init__(self, clock, round_cap):
+        self.clock, self.t0, self.round_cap = clock, clock(), round_cap
+        self.round, self.phase, self.ended = 0, None, False
+        self.goal_total = self.goal_done = 0
+        self.phase_total = self.phase_done = self.phase_tables = self.phase_tables_done = 0
+        self.cur_weight = self.partial = 0
+
+    def start_round(self, rnd, remaining):
+        self.round = rnd
+        self.goal_total = self.goal_done + remaining
+
+    def start_phase(self, phase, weights, b_estimate=0):
+        """weights: {table ID: units} of the tables this phase visits. b_estimate: the units still expected in phase B of this round (phase A only)."""
+        self.phase, self.phase_total, self.phase_done = phase, sum(weights.values()), 0
+        self.phase_tables, self.phase_tables_done = len(weights), 0
+        self.goal_total = self.goal_done + self.phase_total + b_estimate
+
+    def begin_step(self, weight):
+        self.cur_weight, self.partial = weight, 0
+
+    def tick(self, p):
+        """Progress reported inside a step: records sent (phase A) or link batches sent (phase B)."""
+        room = max(0, self.cur_weight - 1)
+        if p.get("phase") == "records" and isinstance(p.get("done"), int):
+            self.partial = min(room, p["done"])
+        elif p.get("phase") == "links" and isinstance(p.get("done"), int) and p.get("total"):
+            self.partial = min(room, room * p["done"] // p["total"])
+
+    def end_step(self):
+        self.phase_done += self.cur_weight
+        self.goal_done += self.cur_weight
+        self.phase_tables_done += 1
+        self.cur_weight = self.partial = 0
+
+    def finish(self):
+        self.ended = True
+        self.goal_total = self.goal_done
+
+    def snapshot(self):
+        pct = lambda d, t: 100.0 if t <= 0 else round(min(100.0, 100.0 * d / t), 1)
+        phase_done, goal_done = self.phase_done + self.partial, self.goal_done + self.partial
+        elapsed = self.clock() - self.t0
+        eta = None
+        if goal_done > 0 and elapsed >= self.MIN_PACE_SECONDS and goal_done >= self.MIN_PACE_SHARE * max(1, self.goal_total) and not self.ended:
+            eta = round(elapsed / goal_done * max(0, self.goal_total - goal_done))
+        return {"round": self.round, "round_cap": self.round_cap, "phase": self.phase, "phase_pct": pct(phase_done, self.phase_total), "goal_pct": pct(goal_done, self.goal_total),
+                "phase_records_done": max(0, phase_done - self.phase_tables_done), "phase_records_total": max(0, self.phase_total - self.phase_tables),
+                "phase_tables_done": self.phase_tables_done, "phase_tables_total": self.phase_tables, "goal_units_done": goal_done, "goal_units_total": self.goal_total,
+                "eta_seconds": eta, "elapsed_seconds": round(elapsed, 1)}
+
+
 # ------------------------------------------------------------------ one run
 def round_one(ledger, env, ws, table_id, action, state, fp_now, prior=None):
     """Whether round 1 visits a step: ("visit" | "unchanged" | "done", the last row). A step already done with the same inputs is not repeated ("unchanged"); a step of a table that
@@ -532,12 +593,27 @@ class Run(object):
         self.link_target_names = {f["field_id"]: self.names.get(f["linked_table_id"], f["linked_table_id"]) for fs in self.links.values() for f in fs}
         self.run_id = None
         self.steps, self.timings, self.files = [], [], {}
+        self.meter = Meter(clock, round_cap)
         self.prior = []                         # Resume: the runs this one continues (round 1 then looks at their steps only)
         self.done_before = {}                   # (table, action) -> the run that finished it with the same inputs: not repeated in round 1
 
     # ---- helpers
     def _fp(self, table_id, action):
         return fingerprint(self.conn, self.base, table_id, action, self.env, self.ws, self.extract, self.in_scope, self.links.get(table_id, []), self.ledger)
+
+    def _base_records(self, table_id):
+        """The records the table has: registered from its saved file, else what the Stage 1 profile counted."""
+        reg = _count(self.conn, "SELECT COUNT(*) FROM source_records WHERE base_id=? AND table_id=?", (self.base, table_id))
+        return reg or _count(self.conn, "SELECT MAX(row_count) FROM airtable_fields WHERE base_id=? AND table_id=?", (self.base, table_id))
+
+    def weight(self, table_id, action):
+        """The work units of one step: 1, plus the records still to load (phase A) or whose links are still to set (phase B)."""
+        if action == "run_table":
+            done = _mapped(self.conn, self.base, table_id, self.env, self.ws)
+        else:
+            done = _count(self.conn, "SELECT COUNT(*) FROM source_records s JOIN record_pass_markers m ON m.source_record_uid=s.source_record_uid AND m.pass='links' AND m.environment=? "
+                                     "AND m.workspace_key=? WHERE s.base_id=? AND s.table_id=?", (self.env, self.ws, self.base, table_id))
+        return 1 + max(0, self._base_records(table_id) - done)
 
     def _states(self):
         return states(self.conn, self.base, self.env, self.ws, self.order)
@@ -592,13 +668,13 @@ class Run(object):
         try:
             if action == "run_table":
                 res = self.run_table(self.conn, self.base, table_id, self.ctx, self.tr, self.extract, calls, fetch_doc=None, should_stop=self.stop, batch=self.batch,
-                                     progress=lambda p: self.progress(dict(p, round=rnd, phase="A", table=self.names.get(table_id, table_id), steps_done=len(self.steps))))
+                                     progress=lambda p: (self.meter.tick(p), self.progress(dict(p, round=rnd, phase="A", table=self.names.get(table_id, table_id), steps_done=len(self.steps)))))
                 cls, causes = classify_table(res)
                 r = res.get("records") or {}
                 counts = {"records_done": r.get("loaded") or 0, "records_failed": r.get("failed") or 0}
             else:
                 res = self.run_links(self.conn, self.base, table_id, self.ctx, self.tr, self.extract, calls, send=True, should_stop=self.stop, batch=self.batch,
-                                     progress=lambda p: self.progress(dict(p, round=rnd, phase="B", table=self.names.get(table_id, table_id), steps_done=len(self.steps))))
+                                     progress=lambda p: (self.meter.tick(p), self.progress(dict(p, round=rnd, phase="B", table=self.names.get(table_id, table_id), steps_done=len(self.steps)))))
                 cls, causes = classify_links(res, self.in_scope, self.names)
                 k = res.get("counts") or {}
                 counts = {"records_done": (k.get("records_complete") or 0) + (k.get("records_no_links") or 0), "records_waiting": (k.get("records_partial") or 0) + (k.get("records_waiting") or 0),
@@ -676,15 +752,23 @@ class Run(object):
                 before = self._states()
                 done_before = {t for t, s in before.items() if s["state"] == "done"}
                 made = 0
+                first = self.candidates(rnd, "run_table", before)
+                b_guess = sum(self.weight(t, "run_links") for t in self.order if self.links.get(t) and (before[t]["state"] != "done" or t in first))
+                self.meter.start_round(rnd, 0)
                 for action in ACTIONS:
                     phase = PHASE_OF[action]
                     p0 = self.clock()
                     self.ledger.event(self.run_id, "phase_started", round=rnd, phase=phase)
                     st = before if action == "run_table" else self._states()
-                    for t in self.candidates(rnd, action, st):
+                    visit = first if action == "run_table" else self.candidates(rnd, action, st)
+                    weights = {t: self.weight(t, action) for t in visit}
+                    self.meter.start_phase(phase, weights, b_guess if action == "run_table" else 0)
+                    for t in visit:
                         if self.stop():
                             break
+                        self.meter.begin_step(weights[t])
                         v = self.step(rnd, t, action)
+                        self.meter.end_step()
                         made += v["records_done"] + v["links_set"] + v["references_created"]
                     secs = self.clock() - p0
                     self.ledger.event(self.run_id, "phase_finished", round=rnd, phase=phase, seconds=round(secs, 3))
@@ -709,6 +793,7 @@ class Run(object):
         except Exception as e:                                   # the run itself failed (the database, a bug): the end event says so
             status, error = "failed", "%s: %s" % (type(e).__name__, lr.scrub(e, 200))
         total = self.clock() - self.t0
+        self.meter.finish()
         final = self._states_safe()
         done = sum(1 for s in final.values() if s["state"] == "done")
         self.status, self.rounds, self.total = status, rounds, round(total, 3)

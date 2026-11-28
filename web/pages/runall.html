@@ -55,6 +55,14 @@
   </div>
   <div id="pageMessage" class="msg" aria-live="polite"></div>
   <div id="progress" class="hint" aria-live="polite"></div>
+  <div id="xpWrap" class="xpwrap" hidden>
+    <div class="xpbar">
+      <div id="xpBlue" class="xp-row xp-blue" role="progressbar" aria-label="Current round and phase" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="xpBlueFill" class="xp-fill"></span></div>
+      <div id="xpYellow" class="xp-row xp-yellow" role="progressbar" aria-label="Whole run, as known so far (estimate)" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="xpYellowFill" class="xp-fill"></span></div>
+    </div>
+    <div class="xp-text"><span class="xp-key xp-key-blue"></span><span id="xpBlueText"></span></div>
+    <div class="xp-text"><span class="xp-key xp-key-yellow"></span><span id="xpYellowText"></span></div>
+  </div>
 </section>
 
 <section class="card" id="liveCard" hidden>

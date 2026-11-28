@@ -142,9 +142,33 @@ function renderLive(j) {
   $("liveSummary").textContent = steps.length ? steps.length + " step(s) finished: " + CLASS_ORDER.concat(["skipped"]).filter((c) => count[c]).map((c) => count[c] + " " + (CLASS_NAME[c] || c)).join(", ") + "." : "No step has finished yet.";
 }
 
+/* The progress meter: blue = the current round and phase, yellow = the whole run as known so far (the goal grows when a later round starts; the time left is an estimate). */
+const fmtTime = (s) => (s < 90 ? Math.max(1, Math.round(s)) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h");
+function setBar(id, pct) {
+  const v = Math.max(0, Math.min(100, Number(pct) || 0));
+  $(id + "Fill").style.width = v + "%";
+  $(id).setAttribute("aria-valuenow", String(Math.round(v)));
+}
+function renderMeter(j) {
+  const m = j.status === "running" ? j.meter : null;
+  $("xpWrap").hidden = !m;
+  if (!m) return;
+  setBar("xpBlue", m.phase_pct);
+  setBar("xpYellow", m.goal_pct);
+  const what = m.phase === "B" ? "records whose links to set" : "records to load";
+  $("xpBlueText").textContent = m.phase ? "Round " + m.round + " of at most " + m.round_cap + ", phase " + m.phase + ": " + fmt(m.phase_records_done) + " of " + fmt(m.phase_records_total) + " " + what +
+    " (" + m.phase_tables_done + " of " + m.phase_tables_total + " tables), " + m.phase_pct + "%" : "Starting...";
+  $("xpBlueText").parentNode.title = "Blue: the current round and phase.";
+  $("xpYellowText").textContent = "Whole run, as known so far: " + m.goal_pct + "%" + (m.eta_seconds === null || m.eta_seconds === undefined ? "" : ", about " + fmtTime(m.eta_seconds) + " left (estimate from this run's pace)") +
+    ". A later round, if one is needed, adds to the goal.";
+  $("xpBlue").setAttribute("aria-valuetext", $("xpBlueText").textContent);
+  $("xpYellow").setAttribute("aria-valuetext", $("xpYellowText").textContent);
+}
+
 function renderJob(j) {
   ra.job = j;
   renderLive(j);
+  renderMeter(j);
   if (j.status === "running") {
     $("progress").textContent = progressText(j) + "...";
   } else {
