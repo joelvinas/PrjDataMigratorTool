@@ -18,6 +18,7 @@ sent to the browser.
 """
 import base64
 import csv
+import fnmatch
 import hashlib
 import io
 import heapq
@@ -59,6 +60,7 @@ import workfronthttp
 import emergency
 import emergency_links
 import emergency_report
+import migrationreports
 import extractcsv
 import recordload
 import rekey
@@ -7026,16 +7028,101 @@ def api_calcfields_push_cancel(_body=None):
     return {"cancelling": True}
 
 
+
+# --------------------------------------------------------------------------
+# Migration reports (/reports): what Git-R-Done put into one Planning stage's Workspace, from the database only (src/migrationreports.py). An overview page, and one zip
+# with the five Stage 1 ingestion files, the load order report (the same files the Stage 1 page downloads, made by the same functions), the four maps and the type mapping.
+# Nothing is sent to Workfront or Airtable; names, IDs, types and counts only, never a record value, and every text passes the secret filter.
+# --------------------------------------------------------------------------
+def _mr_redact():
+    secrets = _lt_secrets()
+    return lambda t: scrub(loadconfig.redact(t, secrets))
+
+
+def _mr_load_order_mode(conn):
+    """The link-handling mode whose order equals the saved load order (the one Git-R-Done's table picker uses); Literal when none does."""
+    saved = [(r["table_id"], r["load_order_sequence"]) for r in conn.execute("SELECT table_id, load_order_sequence FROM dependency_matrix ORDER BY load_order_sequence")]
+    if saved:
+        for mode in sorted(MODE_TEXT):
+            try:
+                if [(m["table_id"], m["load_order_sequence"]) for m in compute_graph(conn, mode)["matrix"]] == saved:
+                    return mode
+            except AppError:
+                break
+    return "literal"
+
+
+def api_reports_setup(_q=None):
+    with db() as conn:
+        out = {"workspaces": migrationreports.workspaces(conn), "mode": _mr_load_order_mode(conn)}
+    out["modes"] = [{"key": k, "name": MODE_TEXT[k][0]} for k in sorted(MODE_TEXT)]
+    return _lt_out(out)
+
+
+def _mr_facts(q):
+    """The facts of the stage and Workspace the query names; both must be a pair Git-R-Done loaded into (no other value reaches the database)."""
+    stage = loadconfig.planning_stage((q.get("stage") or [""])[0])
+    ws = (q.get("workspace_id") or [""])[0].strip()
+    cfg, _problem = load_config()
+    names = {b.get("baseId"): b.get("name") or "" for b in cfg.get("bases") or [] if b.get("baseId")}
+    with db() as conn:
+        pairs = migrationreports.workspaces(conn)
+        if not any(p["stage"] == stage and p["workspace_id"] == ws for p in pairs):
+            raise AppError("No Git-R-Done record type is recorded for the Planning stage %s and Workspace %s. Pick one of the Workspaces listed on the page." % (stage or "(none)", ws or "(none)"))
+        return migrationreports.collect(conn, stage, ws, names, emergency_out_dir())
+
+
+def _mr_name(stage, ws):
+    safe = lambda x: re.sub(r"[^A-Za-z0-9_-]", "", x or "")
+    return "Migration-Reports_%s_%s_%s" % (safe(stage), safe(ws), _stamp())
+
+
+def api_reports_overview(q):
+    facts = _mr_facts(q)
+    text = migrationreports.overview_html(facts, REPORT_CSS, utc_now(), os.path.basename(STATE["db_path"] or ""), (), _mr_redact())
+    headers = {}
+    if (q.get("download") or [""])[0]:
+        headers["Content-Disposition"] = 'attachment; filename="%s_overview.html"' % _mr_name(facts["stage"], facts["workspace_id"])
+    return (text.encode("utf-8"), "text/html; charset=utf-8", headers)
+
+
+def api_reports_bundle(q):
+    """One zip: the overview, the Stage 1 files, the load order report, the maps and the type mapping. Built in memory; nothing is written to disk."""
+    facts = _mr_facts(q)
+    mode = (q.get("mode") or [""])[0]
+    if mode not in MODE_TEXT:
+        with db() as conn:
+            mode = _mr_load_order_mode(conn)
+    redact = _mr_redact()
+
+    def take(folder, fn, query):
+        body, _ctype, heads = fn(query)
+        return (folder + "/" + re.search(r'filename="([^"]+)"', heads["Content-Disposition"]).group(1), body)
+    entries = [take("1_Ingestion", api_export_field_options, {}), take("1_Ingestion", api_export_tables, {}), take("1_Ingestion", api_export_views, {}),
+               take("1_Ingestion", api_export_profile, {}), take("1_Ingestion", api_export_attachment_stats, {}),
+               take("2_Load_order", api_report_mhtml, {"mode": [mode]})] + migrationreports.map_files(facts, redact)
+    notes = []
+    for path, _data in entries:
+        note = next((n for pat, n in migrationreports.FILE_NOTES if fnmatch.fnmatch(path, pat)), "")
+        notes.append((path, note))
+    notes.insert(0, migrationreports.FILE_NOTES[0])
+    now = datetime.now(timezone.utc)
+    page = migrationreports.overview_html(facts, REPORT_CSS, now.strftime("%Y-%m-%d %H:%M UTC"), os.path.basename(STATE["db_path"] or ""), notes, redact)
+    entries.insert(0, ("00_Overview.html", page.encode("utf-8")))
+    data = migrationreports.zip_bytes(entries, now.timetuple()[:6])
+    return (data, "application/zip", {"Content-Disposition": 'attachment; filename="%s.zip"' % _mr_name(facts["stage"], facts["workspace_id"])})
+
+
 HTML ="text/html; charset=utf-8"
 JS = "application/javascript; charset=utf-8"
 # Fixed list: a request path maps to one named file under web/ (pages/, js/, css/). Nothing from the request is ever joined into a file path.
 STATIC = {"/": ("pages/setup.html", HTML), "/setup": ("pages/setup.html", HTML),
-          "/stage1": ("pages/stage1.html", HTML), "/stage2": ("pages/stage2.html", HTML), "/stage3": ("pages/stage3.html", HTML), "/names": ("pages/names.html", HTML), "/datatypes": ("pages/datatypes.html", HTML), "/lookups": ("pages/lookups.html", HTML), "/postman": ("pages/postman.html", HTML), "/load": ("pages/load.html", HTML), "/loadtable": ("pages/loadtable.html", HTML), "/emergency": ("pages/emergency.html", HTML), "/rekey": ("pages/rekey.html", HTML), "/corefields": ("pages/corefields.html", HTML), "/extractcsv": ("pages/extractcsv.html", HTML),
+          "/stage1": ("pages/stage1.html", HTML), "/stage2": ("pages/stage2.html", HTML), "/stage3": ("pages/stage3.html", HTML), "/names": ("pages/names.html", HTML), "/datatypes": ("pages/datatypes.html", HTML), "/lookups": ("pages/lookups.html", HTML), "/postman": ("pages/postman.html", HTML), "/load": ("pages/load.html", HTML), "/loadtable": ("pages/loadtable.html", HTML), "/emergency": ("pages/emergency.html", HTML), "/rekey": ("pages/rekey.html", HTML), "/reports": ("pages/reports.html", HTML), "/corefields": ("pages/corefields.html", HTML), "/extractcsv": ("pages/extractcsv.html", HTML),
           "/log": ("pages/log.html", HTML),
           "/calcfields": ("pages/calcfields.html", HTML), "/calcfields.js": ("js/calcfields.js", JS),
           "/style.css": ("css/style.css", "text/css; charset=utf-8"),
           "/common.js": ("js/common.js", JS), "/setup.js": ("js/setup.js", JS),
-          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/rekey.js": ("js/rekey.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
+          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/rekey.js": ("js/rekey.js", JS), "/reports.js": ("js/reports.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
 REDIRECTS = {"/index.html": "/"}  # the old single page; Setup is the home page now
 
 GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/schema": api_schema_view,
@@ -7059,7 +7146,8 @@ GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/
               "/api/corefields/setup": api_corefields_setup, "/api/corefields/state": api_corefields_state, "/api/corefields/template.csv": api_corefields_template,
               "/api/corefields/crosswalk.csv": api_corefields_crosswalk, "/api/corefields/report": api_corefields_report,
               "/api/calcfields/setup": api_calcfields_setup, "/api/calcfields/forms/template.csv": api_calcfields_forms_template, "/api/calcfields/push/status": api_calcfields_push_status, "/api/calcfields/runs": api_calcfields_runs, "/api/calcfields/report": api_calcfields_report, "/api/calcfields/report.csv": api_calcfields_report_csv,
-              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report}
+              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
+              "/api/reports/setup": api_reports_setup, "/api/reports/overview.html": api_reports_overview, "/api/reports/bundle.zip": api_reports_bundle}
 POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_create,
                "/api/schema/ingest": api_schema_ingest, "/api/schema/discard": api_schema_discard, "/api/depgraph/recompute": api_depgraph_recompute, "/api/links/directions/sync": api_link_directions_sync, "/api/records/register": api_records_register, "/api/core/object-type": api_core_object_type, "/api/core/parent": api_core_parent, "/api/field-writers/decide": api_field_writers_decide, "/api/field-writers/validate": api_field_writers_validate, "/api/links/directions/decide": api_link_directions_decide,
                "/api/extract/delete": api_extract_delete, "/api/profile/start": api_profile_start, "/api/profile/cancel": api_profile_cancel,
