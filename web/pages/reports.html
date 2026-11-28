@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Migration reports - Migration Control Plane</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body data-page="reports">
+<header class="topbar">
+  <h1>Airtable &rarr; Workfront Planning: migration control plane</h1>
+  <div class="badges">
+    <span id="tokenBadge" class="badge">Token: checking...</span>
+    <span id="dbBadge" class="badge">Database: not connected</span>
+  </div>
+</header>
+<div class="shell">
+<nav id="sidenav" class="sidenav" aria-label="Pages"></nav>
+<div class="content">
+<div id="setupBanner" class="banner error" hidden></div>
+<div id="globalError" class="banner error" hidden></div>
+<div id="dbNotice" class="banner warn" hidden>No database is connected. <a href="/setup">Connect one on Setup</a> first; this page needs it.</div>
+<main>
+<section class="card context" id="ctxCard">
+  <h2>Migration reports</h2>
+  <p class="hint">What Git-R-Done put into one Planning Workspace, for the people who need to see it. The reports are built from the migration database only: nothing is sent to or read from Workfront or Airtable, and they hold names, IDs, types and counts, never a record value. Pick the Workspace (each stage and Workspace that Git-R-Done loaded is listed), then open the overview or download everything as one zip.</p>
+  <div class="formgrid">
+    <label for="wsSel">Planning stage and Workspace</label>
+    <div class="cell"><select id="wsSel"><option value="">(nothing loaded yet)</option></select></div>
+    <label for="modeSel">Load order link handling</label>
+    <div class="cell"><select id="modeSel"></select> <span class="hint">The mode that matches the saved load order is chosen for you.</span></div>
+    <span></span>
+    <div class="cell">
+      <a id="lnkOverview" class="btnlink primary disabled" target="_blank" rel="noopener" aria-disabled="true">Open the overview</a>
+      <a id="lnkOverviewDl" class="btnlink disabled" aria-disabled="true">Download the overview (.html)</a>
+      <a id="lnkBundle" class="btnlink primary disabled" aria-disabled="true">Download all reports (.zip)</a>
+    </div>
+  </div>
+  <div id="pageMessage" class="msg"></div>
+</section>
+
+<section class="card">
+  <h2>What the zip holds</h2>
+  <div class="tablewin" id="filesWin"><table id="filesGrid" class="grid compact">
+    <thead><tr><th>File</th><th>What it is</th></tr></thead>
+    <tbody>
+      <tr><td><code>00_Overview.html</code></td><td>The overview: base to Workspace and table to record type in full, the field and record maps as counts, and the field types.</td></tr>
+      <tr><td><code>1_Ingestion/field-options_*.csv</code></td><td>Every Airtable field with its type and options (Stage 1).</td></tr>
+      <tr><td><code>1_Ingestion/tables_*.csv</code></td><td>Every Airtable table, kept or discarded.</td></tr>
+      <tr><td><code>1_Ingestion/views_*.csv</code></td><td>Every Airtable view and its visible fields.</td></tr>
+      <tr><td><code>1_Ingestion/Bases_Tables_Profile_*.csv</code></td><td>The data profile: records, empty values and distinct values per field.</td></tr>
+      <tr><td><code>1_Ingestion/attachment_stats_*.csv</code></td><td>Attachment counts, sizes and file types (no file names).</td></tr>
+      <tr><td><code>2_Load_order/load-order-report_*.mhtml</code></td><td>The suggested load order report.</td></tr>
+      <tr><td><code>3_Maps/base_workspace_map.csv</code></td><td>Each base and the Planning Workspace it went into.</td></tr>
+      <tr><td><code>3_Maps/table_recordtype_map.csv</code></td><td>Each table and its record type, with record and field counts.</td></tr>
+      <tr><td><code>3_Maps/field_field_map.csv</code></td><td>Each Airtable field and the Planning field it became, or why not.</td></tr>
+      <tr><td><code>3_Maps/record_record_map.csv</code></td><td>Each Airtable record ID and its Planning record ID.</td></tr>
+      <tr><td><code>4_Field_types/field_type_mapping.csv</code></td><td>Per field: Airtable type, default and planned Planning and Core types, and the Planning type used.</td></tr>
+      <tr><td><code>4_Field_types/field_type_summary.csv</code></td><td>How many fields of each Airtable type became each Planning type.</td></tr>
+    </tbody>
+  </table></div>
+</section>
+</main>
+</div>
+</div>
+<script src="/common.js"></script>
+<script src="/reports.js"></script>
+</body>
+</html>
