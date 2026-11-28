@@ -44,6 +44,7 @@ import sandboxplan
 import linkdirections as ld
 import loadconfig
 import loadreset
+import tableflush
 import tablereset
 import loadrun
 import recordmap
@@ -6075,10 +6076,18 @@ def _run_links_job(job, ctx, tr, secrets):
 def _run_emergency_job(job):
     secrets = _lt_secrets()
     try:
-        ctx = _em_context(job.send, job.stage, job.production_phrase)
+        ctx = _em_context(job.send, job.stage, job.production_phrase, delete=job.kind == "flush")
         tr = tableload.transport(ctx)
         if job.kind == "links":
             _run_links_job(job, ctx, tr, secrets)
+            return
+        if job.kind == "flush":
+            with db(job.db_path) as conn:
+                res = tableflush.flush(conn, job.base, job.table_id, ctx.stage, ctx.ws, tr, True, extract_dir(), should_stop=job.cancel.is_set,
+                                       progress=lambda p: job.set_progress(dict(p, phase="flush")))
+            res.update(stage=ctx.stage, workspace_id=ctx.ws)
+            job.result = _lt_out(res)
+            job.status = "cancelled" if (res.get("wipe") or {}).get("cancelled") else "done"
             return
         ws_name = (tableload.workspace_status(ctx, tr) or {}).get("name") or ""            # one read of the Workspace, before the run's calls are recorded
         cfg, _problem = load_config()
@@ -6099,7 +6108,7 @@ def _run_emergency_job(job):
         slim["files"] = job.files
         job.result = _lt_out(slim)
         job.status = "cancelled" if res.get("cancelled") else "done"
-    except (AppError, emergency.EmergencyError) as e:
+    except (AppError, emergency.EmergencyError, loadreset.ResetError) as e:
         job.status, job.error = "failed", loadconfig.redact(getattr(e, "message", str(e)), secrets)
     except Cancelled:
         job.status = "cancelled"
@@ -6241,6 +6250,29 @@ def api_emergency_reset(body):
         res = _lt_call(tablereset.reset, conn, base, table, ctx.stage, ctx.ws, tr, send)
     res.update(dry_run=not send, workspace_id=ctx.ws, stage=ctx.stage)
     return _lt_out(res)
+
+
+def api_emergency_flush(body):
+    """Flush one table's RECORDS in the chosen stage's Workspace, keeping its record type and fields: with send false, this tool's own counts and the tables whose links would be reopened
+    (nothing is sent, nothing is written); with send true, a background job deletes the records in Planning and forgets the table's record map (only the records Planning no longer has,
+    if the delete stops part way), and reopens the links that pointed at them. The next Go loads the records again. Same confirmation and phrase as Reset table. See tableflush.py."""
+    send = body.get("send") is True
+    base, table, ctx = _em_reset_common(body, send)
+    with db() as conn:
+        peek = _lt_call(tableflush.counts, conn, base, table, ctx.stage, ctx.ws)
+    if not send:
+        peek.update(dry_run=True, workspace_id=ctx.ws, stage=ctx.stage)
+        return _lt_out(peek)
+    with _emjob_lock:
+        cur = EMJOB["current"]
+        if cur and cur.status == "running":
+            raise AppError("A Git-R-Done run is already going (table %s). Wait for it or cancel it." % cur.table_id, 409)
+        if RKJOB["current"] and RKJOB["current"].status == "running":
+            raise AppError("A re-key step is going. Wait for it or cancel it first.", 409)
+        job = EmergencyJob(base, table, ctx.ws, STATE["db_path"], kind="flush", stage=ctx.stage, production_phrase=body.get("production_phrase"))
+        EMJOB["current"] = job
+    threading.Thread(target=_run_emergency_job, args=(job,), daemon=True).start()
+    return {"started": True, "job_id": job.id}
 
 
 def api_emergency_forget(body):
@@ -7035,7 +7067,7 @@ POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_creat
                "/api/calcfields/preflight": api_calcfields_preflight, "/api/calcfields/forms/upload": api_calcfields_forms_upload, "/api/calcfields/form/check": api_calcfields_form_check,
                "/api/calcfields/push": api_calcfields_push, "/api/calcfields/push/cancel": api_calcfields_push_cancel, "/api/calcfields/approve": api_calcfields_approve,
                "/api/corefields/scan": api_corefields_scan, "/api/corefields/create": api_corefields_create, "/api/corefields/reset": api_corefields_reset, "/api/corefields/cancel": api_corefields_cancel,
-               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
+               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
                "/api/forms/save": api_forms_save, "/api/forms/preview": api_forms_preview,
                "/api/automations/save": api_automations_save,
                "/api/names/preview": api_names_preview, "/api/datatypes/apply": api_datatypes_apply, "/api/lookups/assign": api_lookups_assign, "/api/lookups/unassign": api_lookups_unassign, "/api/lookups/rename": api_lookups_rename, "/api/lookups/delete": api_lookups_delete, "/api/datatypes/default": api_datatypes_default,
