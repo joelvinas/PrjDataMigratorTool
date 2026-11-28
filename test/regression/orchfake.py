@@ -2,7 +2,8 @@
 
 The base: Alpha links to Beta and Beta back to Alpha (a cycle), Alpha links to itself (a self-link), Alpha, Beta and Gamma link to Hub (a hub table). build(..., hard=True) adds what
 cannot finish: Gamma also links to Outside (an out-of-scope table), Delta has an undecided link pair and a record type already full of reference fields, Beta has a field Planning
-refuses in every type, and Zeta links to a record that is in no saved file (it waits for ever). Every record value holds SECRET, so a leak check can look for it."""
+refuses in every type, and Zeta's record links to a Hub record that loads and to one that is in no saved file (one link can be set, the other waits for ever: the record stays
+partial). Every record value holds SECRET, so a leak check can look for it."""
 import io, json, os, sqlite3, sys, urllib.error
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -188,7 +189,7 @@ def build(dbp, extract, order=None, hard=False, decide=True):
     save("tHub", [{"id": "recH1", "fields": dict({"fHubName": v("h1")}, **({"fHubDel": ["recD1"]} if hard else {}))}, {"id": "recH2", "fields": {"fHubName": v("h2")}}])
     if hard:
         save("tDel", [{"id": "recD1", "fields": {"fDelName": v("d1"), "fDelHub": ["recH1"], "fDelAlp": ["recA1"]}}])
-        save("tZet", [{"id": "recZ1", "fields": {"fZetName": v("z1"), "fZetHub": ["recH9"]}}])          # recH9 is in no saved file: waits for ever
+        save("tZet", [{"id": "recZ1", "fields": {"fZetName": v("z1"), "fZetHub": ["recH2", "recH9"]}}])          # recH9 is in no saved file: the record stays partial for ever
         save("tOut", [{"id": "recO1", "fields": {"fOutName": v("o1")}}])
 
 

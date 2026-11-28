@@ -35,6 +35,17 @@ def _e(x):
     return escape("" if x is None else str(x), quote=True)
 
 
+GREW = {"planning_items": "Planning items created", "records_loaded": "records loaded", "records_linked": "records with all links set"}
+
+
+def _progress_text(t):
+    """What a round changed in the database: the round counts as progress only when something grew or a table became done."""
+    if not t.get("progress"):
+        return "no (nothing new recorded)"
+    what = [GREW.get(k, k) for k in t.get("grew") or []] + (["%d table(s) newly done" % t["newly_done"]] if t.get("newly_done") else [])
+    return "yes: " + ", ".join(what) if what else "yes"
+
+
 def file_name(result):
     safe = lambda x: re.sub(r"[^A-Za-z0-9_-]", "", str(x))
     return "%s_%s_report.mhtml" % (safe(result["base_id"]), safe(result["run_id"]))
@@ -90,8 +101,10 @@ def report_html(result, css, redact=lambda t: t):
                          R("; ".join(t["reasons"]))] for t in group]))
 
     h.append("<h2>Timing by round and phase</h2>")
-    trows = [[R(t["round"]), R("phase %s" % t["phase"] if t["phase"] else "whole round"), R(t["seconds"]), R("" if t["phase"] else ("yes" if t.get("progress") else "no"))] for t in r["timings"]]
+    trows = [[R(t["round"]), R("phase %s" % t["phase"] if t["phase"] else "whole round"), R(t["seconds"]), R("" if t["phase"] else _progress_text(t))] for t in r["timings"]]
     trows.append(["", "whole run", R(r["total_seconds"]), ""])
+    h.append("<p>A round counts as progress only when it recorded something new: Planning items created, records loaded, records with all their links set, or a table newly done. "
+             "Sending again what was already sent is not progress.</p>")
     h.append(_grid("Timing", ["Round", "Part", "Seconds", "Progress"], trows, 500))
 
     h.append("<h2>Skipped steps</h2>")

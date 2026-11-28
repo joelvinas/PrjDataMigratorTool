@@ -234,7 +234,9 @@ function renderResult(r, file) {
   r.steps.filter((s) => s.outcome_class === "skipped").forEach((s) => kb.appendChild(el("tr", {}, [td(s.round), td(s.table_name), td(ACTION_NAME[s.action] || s.action), td(s.detail)])));
   const tb = $("timeGrid").querySelector("tbody");
   clear(tb);
-  r.timings.forEach((t) => tb.appendChild(el("tr", {}, [td(t.round, "num"), td(t.phase || "whole round"), td(t.seconds, "num"), td(t.phase ? "" : t.progress ? "yes" : "no")])));
+  const GREW = { planning_items: "Planning items created", records_loaded: "records loaded", records_linked: "records with all links set" };
+  const grewText = (t) => !t.progress ? "no (nothing new recorded)" : "yes: " + (t.grew || []).map((k) => GREW[k] || k).concat(t.newly_done ? [t.newly_done + " table(s) newly done"] : []).join(", ");
+  r.timings.forEach((t) => tb.appendChild(el("tr", {}, [td(t.round, "num"), td(t.phase || "whole round"), td(t.seconds, "num"), td(t.phase ? "" : grewText(t))])));
   tb.appendChild(el("tr", {}, [td("", "num"), td("whole run"), td(r.total_seconds, "num"), td("")]));
   const hb = $("heldGrid").querySelector("tbody");
   clear(hb);
