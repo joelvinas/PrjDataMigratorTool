@@ -233,3 +233,19 @@ button.destroy:hover:not(:disabled) { background: #8f1d16; }
 .warnbox { border: 2px solid var(--err); background: var(--errbg); color: #7f1912; border-radius: 6px; padding: 8px 12px; margin: 8px 0; font-size: 14px; }
 .tipwrap { display: inline-block; }
 .tipwrap > button:disabled { pointer-events: none; }   /* a disabled button swallows hover, so the wrapper shows the explanation */
+
+/* Run everything progress meter, styled after a classic MMO experience bar: a dark bevelled frame with segment ticks, the current phase in blue on top and the whole run in
+   yellow below it. Widths change with a short transition (none when the person asks for reduced motion). */
+.xpwrap { margin: 10px 0 4px; max-width: 760px; }
+.xpbar { background: #14161c; border: 2px solid #6b5a2e; border-radius: 4px; padding: 2px; box-shadow: inset 0 1px 3px rgba(0, 0, 0, .8), 0 1px 0 rgba(255, 255, 255, .15); }
+.xp-row { position: relative; height: 9px; background: #262a33; overflow: hidden; }
+.xp-row + .xp-row { margin-top: 2px; }
+.xp-row::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: repeating-linear-gradient(to right, transparent 0, transparent calc(10% - 1px), rgba(0, 0, 0, .55) calc(10% - 1px), rgba(0, 0, 0, .55) 10%); }
+.xp-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; transition: width .4s ease-out; }
+.xp-blue .xp-fill { background: linear-gradient(to bottom, #9fd0ff 0%, #3d8ef0 45%, #1c4fa8 100%); box-shadow: 0 0 6px rgba(80, 160, 255, .7); }
+.xp-yellow .xp-fill { background: linear-gradient(to bottom, #fff2a6 0%, #f2c230 45%, #a77a0a 100%); box-shadow: 0 0 6px rgba(255, 210, 60, .6); }
+.xp-text { font-size: 12px; margin-top: 4px; display: flex; align-items: center; gap: 6px; }
+.xp-key { display: inline-block; width: 14px; height: 8px; border: 1px solid #6b5a2e; border-radius: 2px; }
+.xp-key-blue { background: #3d8ef0; } .xp-key-yellow { background: #f2c230; }
+@media (prefers-reduced-motion: reduce) { .xp-fill { transition: none; } }

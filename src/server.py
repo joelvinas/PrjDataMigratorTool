@@ -6421,12 +6421,24 @@ class RunAllJob:
         self.status, self.error, self.result, self.progress, self.run_id, self.file = "running", None, None, {}, None, None
         self.started_at, self.finished_at, self.t0 = utc_now(), None, time.monotonic()
         self.cancel, self.cancel_by, self.cancel_logged = threading.Event(), ("", ""), False
+        self.run = None                     # the orchestrator.Run while it goes: its finished steps are shown live
 
     def set_progress(self, p):
         self.progress = dict(p)
 
 
-RAJOB = {"current": None, "ledger": None}      # ledger: the in-memory log of the last run when the database has no log tables, so Resume works in this session
+RAJOB = {"current": None, "ledger": None}
+LIVE_STEP_KEYS = ("step_id", "round", "phase", "table_id", "table_name", "action", "outcome_class", "seconds", "calls", "calls_failed", "records_done", "records_waiting",
+                  "records_failed", "links_set", "links_waiting", "references_created", "error_codes", "detail")
+
+
+def _ra_live_steps(job):
+    """The steps the running job has finished so far, oldest first, with the same fields the step log shows (names, counts, classes and codes only). The list is copied first,
+    because the job thread appends to it."""
+    run = job.run
+    if run is None or job.status != "running":
+        return []
+    return [{k: s.get(k) for k in LIVE_STEP_KEYS} for s in list(run.steps)]      # ledger: the in-memory log of the last run when the database has no log tables, so Resume works in this session
 _rajob_lock = threading.Lock()
 
 
@@ -6643,7 +6655,8 @@ def _ra_job_view():
     p = dict(job.progress)
     p["elapsed_seconds"] = round((time.monotonic() - job.t0) if job.status == "running" else ((job.result or {}).get("total_seconds") or 0), 1)
     return {"id": job.id, "base_id": job.base, "stage": job.stage, "workspace_id": job.ws, "status": job.status, "error": job.error, "run_id": job.run_id, "started_at": job.started_at,
-            "finished_at": job.finished_at, "progress": p, "resume_of": job.resume_of, "ignore_memory": job.ignore_memory, "result": job.result, "file": job.file}
+            "finished_at": job.finished_at, "progress": p, "resume_of": job.resume_of, "ignore_memory": job.ignore_memory, "result": job.result, "file": job.file,
+            "live_steps": _ra_live_steps(job), "meter": job.run.meter.snapshot() if job.run is not None and job.status == "running" else None}
 
 
 def api_runall_status(_q=None):
@@ -6690,6 +6703,7 @@ def _run_runall_job(job):
             led = _ra_ledger(conn) if job.resume_of else orchestrator.Ledger(conn)
             run = orchestrator.Run(conn, job.base, ctx, tr, extract_dir(), job.name, job.initials, ledger=led, ignore_memory=job.ignore_memory, resume_of=job.resume_of,
                                    progress=job.set_progress, after_step=after)
+            job.run = run
 
             def stop():
                 if job.cancel.is_set() and not job.cancel_logged and run.run_id:
