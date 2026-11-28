@@ -16,6 +16,11 @@ The log (migration 031) is an ACTION LOG: orchestrator_runs (written at start), 
 A run's state is its last event; a run with no run_ended event is unfinished, and stale once its last event is STALE_HOURS old. On a database without the tables the log is kept in an
 in-memory database for that run only (no failure memory across runs, no replay, no Resume after a restart), and the result says so.
 
+Out of scope by proxy (scopecascade.py, owner 28 November 2026): a field of an in-scope table that relies on a table a person set out of scope (a link to it, a lookup, rollup or count
+through such a link, a formula that reads any of those, at any depth) is never created and its links are never checked or set. It is not a failure: the steps leave it out, the
+tables can reach done without it, and the result and the report list each one with the decision that put its table out (who, when, why). Only a signed 'out' decision counts; an
+undecided table is in scope. It is computed each time, so a table brought back into scope reruns the steps it touches (a fingerprint part).
+
 What it never does: flush, reset, forget, delete a record type or a field, or decide a link direction. Production is refused for now (ALLOWED_STAGES). It makes no Airtable call: it
 works from the saved record files, and a table without one is not run (it needs a person to save it). Every Workfront call goes through the transport the caller supplies.
 Rules kept (CLAUDE.md): the ledger, the result and the report hold table and field names, IDs, counts, hashes and error CODES only; an error text from Planning is never stored (it can
@@ -35,6 +40,7 @@ import emergency_links as el
 import loadrun as lr
 import planlimits as pl
 import recordload as rl
+import scopecascade as sc
 import tableload as tl
 import workfronthttp as wh
 
@@ -238,14 +244,32 @@ def all_table_names(conn, base_id):
 
 
 def link_fields_of(conn, base_id, table_ids):
-    """{table ID: [link field dicts]} as the links pass sees them (not abandoned, not merged), from the schema."""
+    """{table ID: [link field dicts]} as the links pass sees them (not abandoned, not merged, not pointing at a table set out of scope), from the schema."""
+    gone = set(sc.out_decisions(conn, base_id))
     out = {}
     for t in table_ids:
         try:
-            out[t] = el.link_fields(em.load_schema(conn, base_id, t))
+            out[t] = [f for f in el.link_fields(em.load_schema(conn, base_id, t)) if f["linked_table_id"] not in gone]
         except em.EmergencyError:
             out[t] = []
     return out
+
+
+def out_of_scope(conn, base_id, order, names):
+    """(scoped, rows): `scoped` {field ID: info} of every field that is out of scope by proxy (scopecascade.py); `rows` the ones of the in-scope tables in `order` that no person
+    abandoned, in load order then by field name, each with its origin decisions (who set the table out, when and why). Schema and table_scope only."""
+    cat = em.formula_catalog(conn, base_id)
+    scoped = cat.out_of_scope
+    rows = []
+    for t in order:
+        for i in sc.of_table(scoped, t, skip={fid for fid, d in cat.f.items() if d["abandoned"]}):
+            rows.append(dict(i, table_name=names.get(t, i["table_name"])))
+    return scoped, rows
+
+
+def proxy_part(scoped, table_id):
+    """The fingerprint part for one table's out-of-scope-by-proxy fields (field IDs and origin table IDs only)."""
+    return _sha(json.dumps(sc.table_hash_parts(scoped, table_id)))
 
 
 def states(conn, base_id, env, ws, order):
@@ -281,9 +305,9 @@ def extract_hash(extract_dir, base_id, table_id):
     return h.hexdigest()
 
 
-def fingerprint(conn, base_id, table_id, action, env, ws, extract_dir, in_scope, links, ledger):
+def fingerprint(conn, base_id, table_id, action, env, ws, extract_dir, in_scope, links, ledger, proxy=None):
     """(fingerprint, parts): parts is {component name: hash or count}, sorted by name; the fingerprint is the SHA-256 of the parts as sorted JSON. `in_scope` is the set of in-scope
-    table IDs, `links` the table's link fields (links pass only)."""
+    table IDs, `links` the table's link fields (links pass only), `proxy` the hash of the table's fields that are out of scope by proxy (proxy_part; None leaves the part out)."""
     p = {"records_registered": _count(conn, "SELECT COUNT(*) FROM source_records WHERE base_id=? AND table_id=?", (base_id, table_id)),
          "extract_sha256": extract_hash(extract_dir, base_id, table_id),
          "records_in_planning": _mapped(conn, base_id, table_id, env, ws),
@@ -298,6 +322,8 @@ def fingerprint(conn, base_id, table_id, action, env, ws, extract_dir, in_scope,
     scope = conn.execute("SELECT decision FROM table_scope WHERE base_id=? AND table_id=?", (base_id, table_id)).fetchone()
     target = conn.execute("SELECT target FROM table_targets WHERE table_id=?", (table_id,)).fetchone()
     p["scope"] = _sha(json.dumps([scope[0] if scope else None, target[0] if target else None]))
+    if proxy is not None:
+        p["out_of_scope_by_proxy"] = proxy
     if action == "run_links":
         dirs = el._directions(conn)
         made = {r[0] for r in conn.execute("SELECT airtable_field_id FROM load_id_map WHERE system='planning' AND kind='field' AND status='created' AND workfront_id IS NOT NULL AND environment=? "
@@ -330,7 +356,8 @@ def what_changed(old, new, field_names, table_names):
              "records_in_planning": "the records this tool has in Planning changed (for example after a flush)", "record_type": "the record type appeared or was forgotten",
              "retry_request": "a person asked to try this step again", "fields": "the field names, types or abandon decisions changed", "schema_ingested": "the schema was ingested again",
              "scope": "the scope or target decision changed", "reference_fields_made": "the reference fields this tool made changed",
-             CTX + "planning_items_elsewhere": "other tables of the base gained record types or fields in Planning"}
+             CTX + "planning_items_elsewhere": "other tables of the base gained record types or fields in Planning",
+             "out_of_scope_by_proxy": "the fields that are out of scope by proxy changed (another table's scope decision changed)"}
     out = []
     for k in sorted(set(old) | set(new)):
         a, b = old.get(k), new.get(k)
@@ -602,6 +629,7 @@ class Run(object):
         self.in_scope = set(self.order)
         self.names = all_table_names(conn, base_id)
         self.links = link_fields_of(conn, base_id, self.order)
+        self.scoped, self.out_rows = out_of_scope(conn, base_id, self.order, self.names)
         self.field_names = {f["field_id"]: f["field_name"] for fs in self.links.values() for f in fs}
         self.link_target_names = {f["field_id"]: self.names.get(f["linked_table_id"], f["linked_table_id"]) for fs in self.links.values() for f in fs}
         self.run_id = None
@@ -612,7 +640,8 @@ class Run(object):
 
     # ---- helpers
     def _fp(self, table_id, action):
-        return fingerprint(self.conn, self.base, table_id, action, self.env, self.ws, self.extract, self.in_scope, self.links.get(table_id, []), self.ledger)
+        return fingerprint(self.conn, self.base, table_id, action, self.env, self.ws, self.extract, self.in_scope, self.links.get(table_id, []), self.ledger,
+                           proxy_part(self.scoped, table_id))
 
     def _base_records(self, table_id):
         """The records the table has: registered from its saved file, else what the Stage 1 profile counted."""
@@ -846,7 +875,7 @@ class Run(object):
                 "resumed_from": self.resume_of, "actor_name": self.actor[0], "actor_initials": self.actor[1], "persistent": self.ledger.persistent,
                 "memory_note": None if self.ledger.persistent else Ledger.note_memory, "steps": self.steps, "timings": self.timings,
                 "time_to_converge": time_to_converge(self.steps, self.timings),
-                "tables": table_summary(self, final), "held_back": held_back(self.conn, self.base, self.order, self.names),
+                "tables": table_summary(self, final), "held_back": held_back(self.conn, self.base, self.order, self.names), "out_of_scope": self.out_rows,
                 "unchanged": [{"table_id": t, "table_name": self.names.get(t, t), "action": a, "run_id": r} for (t, a), r in sorted(self.done_before.items())],
                 "known_good": known_good(self.ledger, self.env, self.ws, self.names), "files": self.files}
 
@@ -947,6 +976,7 @@ def plan(conn, base_id, stage, ws, extract_dir, ignore_memory=False, ledger=None
     order = [t["table_id"] for t in tables]
     names = all_table_names(conn, base_id)
     links = link_fields_of(conn, base_id, order)
+    scoped, out_rows = out_of_scope(conn, base_id, order, names)
     st = states(conn, base_id, stage, ws, order)
     in_scope = set(order)
     steps = []
@@ -954,7 +984,7 @@ def plan(conn, base_id, stage, ws, extract_dir, ignore_memory=False, ledger=None
         for t in order:
             if action == "run_links" and not links.get(t):
                 continue
-            fp, parts = fingerprint(conn, base_id, t, action, stage, ws, extract_dir, in_scope, links.get(t, []), ledger)
+            fp, parts = fingerprint(conn, base_id, t, action, stage, ws, extract_dir, in_scope, links.get(t, []), ledger, proxy_part(scoped, t))
             verdict, _l = round_one(ledger, stage, ws, t, action, st[t]["state"], lambda: fp)
             if verdict != "visit":
                 continue
@@ -971,4 +1001,4 @@ def plan(conn, base_id, stage, ws, extract_dir, ignore_memory=False, ledger=None
     return {"stage": stage, "workspace_id": ws, "round_cap": ROUND_CAP, "steps": steps, "persistent": ledger.persistent, "memory_note": None if ledger.persistent else Ledger.note_memory,
             "tables": [{"table_id": t, "table_name": names.get(t, t), "state": st[t]["state"], "reasons": st[t]["reasons"], "link_fields": len(links.get(t, []))} for t in order],
             "known_good": known_good(ledger, stage, ws, names) if ledger.persistent else {"sequence": [], "always_skipped": []},
-            "held_back": held_back(conn, base_id, order, names)}
+            "held_back": held_back(conn, base_id, order, names), "out_of_scope": out_rows}

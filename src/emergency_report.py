@@ -13,6 +13,8 @@ import os
 import re
 from html import escape
 
+import scopecascade as sc
+
 SECTIONS = (("record_type", "Record type creation"), ("fields", "Field creation"), ("records", "Records load"), ("reference_fields", "Reference field creation"), ("links", "Links update"))
 
 CSV_HEADER = ["base_name", "base_id", "table_name", "table_id", "airtable_field_name", "airtable_field_id", "airtable_data_type", "records", "nulls", "cardinality", "cardinality_is_capped",
@@ -89,6 +91,19 @@ details.sec>summary{cursor:pointer;font-weight:700}
 """
 
 
+def out_of_scope_html(infos, redact=lambda t: t):
+    """The section on fields that are out of scope by proxy, each with the decision that put its table out (scopecascade.py). '' when there are none."""
+    if not infos:
+        return ""
+    h = ["<h2>Fields out of scope by proxy (%d)</h2><p class=\"meta\">%s</p>" % (len(infos), _e(sc.REPORT_INTRO))]
+    h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Fields out of scope by proxy"><table style="min-width:1200px"><thead><tr>%s</tr></thead><tbody>'
+             % "".join("<th>%s</th>" % _e(x) for x in sc.REPORT_HEADS))
+    for row in sc.report_rows(infos):
+        h.append("<tr>%s</tr>" % "".join(_td(_e(redact(c)), "wrap") for c in row))
+    h.append("</tbody></table></div>")
+    return "".join(h)
+
+
 def fields_html(result, css, apilog_name=None, redact=lambda t: t):
     c = result["counts"]
     h = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -103,6 +118,9 @@ def fields_html(result, css, apilog_name=None, redact=lambda t: t):
     h.append("<li>Records: %d loaded in this run, %d already loaded by an earlier run, <strong class=\"%s\">%d failed</strong>; in the source: %s.</li>"
              % (c["records_loaded"], c["records_already_loaded"], "bad" if c["records_failed"] else "ok", c["records_failed"],
                 "unknown" if result["records"]["in_source"] is None else result["records"]["in_source"]))
+    if c.get("out_of_scope"):
+        h.append("<li><strong>%d field(s) out of scope by proxy</strong>: they rely on a table a person set out of scope, so they were not created. See the list below the fields, "
+                 "with the decision that put each table out.</li>" % c["out_of_scope"])
     if c.get("held_back"):
         h.append("<li><strong>%d field(s) held back</strong> because their value comes through a link (a lookup, rollup, count, or a formula that reads a link). They are not loaded as text. "
                  "Set the links, then create them in Planning by hand: see the list below the fields.</li>" % c["held_back"])
@@ -154,6 +172,7 @@ def fields_html(result, css, apilog_name=None, redact=lambda t: t):
             _td("" if f["total_records"] is None else f["total_records"], "n"), _td(f["values_not_converted"] or "", "n"), _td(opts), _td(_e(f["definition"]), "wrap"), _td(ref),
             _td(_e(f["note"]), "wrap")]) + "</tr>")
     h.append("</tbody></table></div>")
+    h.append(out_of_scope_html(result.get("out_of_scope") or [], redact))
     held = result.get("held_back") or []
     if held:
         h.append("<h2>Fields to create in Planning by hand (held back)</h2><p class=\"meta\">Planning cannot create a lookup through its API, and a value that comes through a link is never stored as text. "
@@ -285,6 +304,7 @@ def links_html(result, css, apilog_name=None, redact=lambda t: t):
         for r in result["failures"]:
             h.append("<tr>%s%s</tr>" % (_td(_e(r["record_id"])), _td(_e(redact(r["reason"])), "wrap")))
         h.append("</tbody></table></div>")
+    h.append(out_of_scope_html(result.get("out_of_scope") or [], redact))
     if result["held_back"]:
         h.append('<h2>Fields to create in Planning by hand (held back)</h2><p class="meta">Planning cannot create a lookup through its API, and a value that comes through a link is never stored as text. Create each one now that the links are set.</p>')
         h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Held back fields"><table style="min-width:900px"><thead><tr><th>Airtable field</th><th>Kind</th><th>Reads through</th><th>Source field</th><th>Why</th></tr></thead><tbody>')
