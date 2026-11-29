@@ -257,12 +257,14 @@ def link_fields_of(conn, base_id, table_ids):
 
 def out_of_scope(conn, base_id, order, names):
     """(scoped, rows): `scoped` {field ID: info} of every field that is out of scope by proxy (scopecascade.py); `rows` the ones of the in-scope tables in `order` that no person
-    abandoned, in load order then by field name, each with its origin decisions (who set the table out, when and why). Schema and table_scope only."""
+    abandoned and no consolidation group merged into another field (those keep their own rule, as in emergency.run_table), in load order then by field name, each with its origin
+    decisions (who set the table out, when and why). Schema and table_scope only."""
     cat = em.formula_catalog(conn, base_id)
     scoped = cat.out_of_scope
+    skip = {fid for fid, d in cat.f.items() if d["abandoned"]} | em.merged_field_ids(conn, base_id)
     rows = []
     for t in order:
-        for i in sc.of_table(scoped, t, skip={fid for fid, d in cat.f.items() if d["abandoned"]}):
+        for i in sc.of_table(scoped, t, skip=skip):
             rows.append(dict(i, table_name=names.get(t, i["table_name"])))
     return scoped, rows
 
