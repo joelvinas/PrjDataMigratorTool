@@ -256,6 +256,9 @@ function renderLinkDirections(r) {
   clear(sum); clear(body);
   tbl._data = r;
   if (!r.available) { sum.appendChild(note("info", r.message || "Link directions are not available on this database.")); tbl.hidden = true; return; }
+  const outs = r.out_of_scope_links || [];
+  if (outs.length) sum.appendChild(note("warn", outs.length + " link field(s) point at a table a person set out of scope. They have no direction to decide and are not listed below: they are out of scope by proxy, never created and never set. Bring the table back into scope (Field names page, table names) to undo it.",
+    outs.map((o) => bracket(o.table_name) + "." + bracket(o.field_name) + " → " + bracket(o.linked_table_name) + ": " + o.decision)));
   const c = r.counts;
   if (!c.pairs) { sum.appendChild(note("info", "No link pairs between in-scope tables yet. Ingest the schema, then click \"Detect link pairs\".")); tbl.hidden = true; return; }
   const caps = $("linkCaps"); clear(caps);

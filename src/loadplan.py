@@ -23,6 +23,7 @@ from collections import Counter, OrderedDict
 import datatypes as dt
 import fielddesc as fd
 import planlimits as pl
+import scopecascade as sc
 import fieldnames as fn
 
 SYSTEMS = ("planning", "core")
@@ -43,6 +44,7 @@ NO_PLANNING_TYPE_INVALID = "the stored Planning data type is not one of Adobe's 
 NO_CORE_TYPE = "no Workfront Core data type and display type are set for this field (Data types page)"
 NO_CORE_TYPE_INVALID = "the stored Core data type and display type are not a valid pair: clear them and set both (Data types page)"
 LINK_UNDECIDED = "the direction of this link is not confirmed (Stage 1, step 4, link directions): the schema cannot be built until a person decides"
+OUT_LINK = "out of scope by proxy: it links to %s, which a person set out of scope. It is not created in Planning and its links are not set."
 
 # Fields the migration itself adds so a Core object and its Planning record can find each other (from the Migration Design). The names are
 # checked against the same naming rules as every other name.
@@ -115,19 +117,24 @@ def unknown_tables(rv, only_tables):
     return sorted(set(only_tables) - live)
 
 
-def build_plan(rv, choices=None, include_link_fields=True, link_state=None, record_counts=None, field_facts=None, only_tables=None):
+def build_plan(rv, choices=None, include_link_fields=True, link_state=None, record_counts=None, field_facts=None, only_tables=None, out_tables=None, out_fields=None):
     """rv: the review payload from fieldnames_store.review(). choices: {field_id: [{id, name}, ...]} select options in Airtable order.
     field_facts: {field_id: {precision, currency_symbol, linked_table_id, single}} read from the schema; a Planning link whose direction is confirmed is created in the
     SECOND PASS (status ready, after every record type) only when its facts and its linked table's record type are in the plan; otherwise it stays on hold.
     record_counts: {table_id: profiled record count}, for the 25,000-record and the Core-history checks (None = not checked).
     link_state: {link field_id: True when a person confirmed its direction}; a link field whose direction is not confirmed is BLOCKED (None = not checked).
     only_tables: limit the plan to these table IDs (a run filter; see restrict_items). None = every table.
+    out_tables: {table_id: decision} (scopecascade.out_decisions) of the tables a person set out of scope, so the summary names each one with who, when and why.
+    out_fields: {field_id: info} (scopecascade.compute) of the fields that are OUT OF SCOPE BY PROXY. Such a field is on hold with that reason first, never blocked for a
+    link direction and never in the second pass. A link whose target table is out of scope is called out the same way even when out_fields is not given.
     Returns {items, summary}. Items are ordered so every parent comes before its children."""
     choices = choices or {}
     lset = label_settings(rv.get("settings"))
     items, out_of_scope = [], 0
     facts = field_facts or {}
     in_plan = {t["table_id"] for t in rv["tables"] if t["scope"] != "out"}
+    out_names = {t["table_id"]: t["old"] for t in rv["tables"] if t["scope"] == "out"}
+    out_fields = out_fields or {}
     by_table = {}
     for f in rv["fields"]:
         by_table.setdefault(f["table_id"], []).append(f)
@@ -159,6 +166,9 @@ def build_plan(rv, choices=None, include_link_fields=True, link_state=None, reco
             core_data, core_display = (f.get("core_target_type"), f.get("core_display_type")) if dt.state("core", f.get("core_target_type"), f.get("core_display_type")) == "set" else (None, None)
             hold = "derived" if typ in DERIVED_TYPES else "link" if typ in LINK_TYPES else "attachment" if typ in ATTACHMENT_TYPES else None
             ff = facts.get(f["field_id"]) or {}
+            proxy = _out_reason(f, ff, out_fields, out_names)
+            if proxy:
+                hold = "out_of_scope"
             second_pass = (hold == "link" and link_state is not None and link_state.get(f["field_id"]) is True and ff.get("linked_table_id") in in_plan)
             for system in SYSTEMS if both else ("planning",):
                 if system == "planning":
@@ -173,7 +183,10 @@ def build_plan(rv, choices=None, include_link_fields=True, link_state=None, reco
                 is_link2 = second_pass and system == "planning"        # Core has no link field type: a link stays on hold there
                 if not table_ok:
                     rs.append("the table is not ready (see its record type)")
-                if hold and not is_link2:
+                if hold == "out_of_scope":
+                    status = "hold"
+                    rs.insert(0, proxy)                                # called out first, in its own words, before anything else
+                elif hold and not is_link2:
                     status = "hold"
                     rs.append(HOLD_REASON[hold])
                     if hold == "link" and link_state is not None and link_state.get(f["field_id"]) is False:
@@ -225,6 +238,8 @@ def build_plan(rv, choices=None, include_link_fields=True, link_state=None, reco
             i["spec"] = dict(i["spec"] or {}, options=chosen.get(i["temp_id"], []))
     items.sort(key=_rank)                                   # parents before children; the sort is stable, so the order inside a rank is unchanged
     summ = summarize(items, out_of_scope)
+    summ["out_of_scope_table_list"] = out_table_list(rv, out_tables)
+    summ["out_of_scope_fields"] = len({i["field_id"] for i in items if i["kind"] == "field" and i["reasons"] and i["reasons"][0].startswith("out of scope by proxy")})
     if only_tables is not None:
         summ["only_tables"] = sorted(set(only_tables))
         summ["dependency_tables"] = sorted(i["table_id"] for i in items if i.get("dependency"))
@@ -237,6 +252,29 @@ def build_plan(rv, choices=None, include_link_fields=True, link_state=None, reco
     found.sort(key=lambda f: (f["limit"], str(f["scope"]).lower(), f["detail"]))
     summ["limit_findings"] = found
     return {"items": items, "summary": summ}
+
+
+def _out_reason(f, ff, out_fields, out_names):
+    """The 'out of scope by proxy' reason of a field, or None. From the cascade when it knows the field; otherwise a link straight to an out table (its target is known from
+    the schema facts) is still named, so a field that relies on an out-of-scope table is never shown as an ordinary hold."""
+    info = out_fields.get(f["field_id"])
+    if info:
+        return info.get("reason") or OUT_LINK % (info.get("link_target_table_name") or "?")
+    if f["data_type"] in LINK_TYPES and ff.get("linked_table_id") in out_names:
+        return OUT_LINK % out_names[ff["linked_table_id"]]
+    return None
+
+
+def out_table_list(rv, out_tables=None):
+    """One sentence per table set out of scope, sorted by name: who set it out, when and why when the decision is known (scopecascade.decision_text)."""
+    known = out_tables or {}
+    rows = []
+    for t in rv["tables"]:
+        if t["scope"] != "out":
+            continue
+        o = dict(known.get(t["table_id"]) or {}, table_name=t["old"])
+        rows.append((t["old"].lower(), t["table_id"], sc.decision_text(o) if t["table_id"] in known else "%s is out of scope" % t["old"]))
+    return [r[2] for r in sorted(rows)]
 
 
 def summarize(items, out_of_scope=0):

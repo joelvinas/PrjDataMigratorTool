@@ -68,6 +68,22 @@ Id = {i["temp_id"]: i for i in plan_d["items"]}; Io = {i["temp_id"]: i for i in 
 check("a link whose direction is not confirmed is blocked, and says where to decide", Id["P-F-fA5"]["status"] == "blocked" and any("direction of this link is not confirmed" in r for r in Id["P-F-fA5"]["reasons"]), Id["P-F-fA5"])
 check("a link whose direction is confirmed stays on hold for the second pass", Io["P-F-fA5"]["status"] == "hold" and not any("not confirmed" in r for r in Io["P-F-fA5"]["reasons"]))
 check("with no link state given the plan behaves as before", I["P-F-fA5"]["status"] == "hold")
+
+# ---- out of scope is always named: a field that relies on a table set out of scope, and the out tables themselves
+OUT_T = {"tD": {"table_id": "tD", "table_name": "Hidden", "decided_by": "JV", "decided_at": "2026-11-20 10:00:00", "reason": "not migrated"}}
+OUT_F = {"fA4": {"field_id": "fA4", "reason": "out of scope by proxy: it relies on Total -> PO -> Hidden. Hidden is out of scope (decided by JV on 2026-11-20 10:00:00: not migrated). It is not created in Planning and its links are not set."}}
+po = lp.build_plan(RV, CHOICES, link_state={"fA5": False}, field_facts={"fA5": {"linked_table_id": "tD", "single": False}}, out_tables=OUT_T, out_fields=OUT_F)
+Ip = {i["temp_id"]: i for i in po["items"]}
+check("a link to a table set out of scope is on hold, called out as out of scope by proxy first, and never blocked for a direction (fallback from the schema facts)",
+      Ip["P-F-fA5"]["status"] == "hold" and Ip["P-F-fA5"]["reasons"][0] == lp.OUT_LINK % "Hidden" and lp.LINK_UNDECIDED not in Ip["P-F-fA5"]["reasons"]
+      and not Ip["P-F-fA5"].get("requires") and Ip["C-F-fA5"]["reasons"][0].startswith("out of scope by proxy"), Ip["P-F-fA5"])
+check("a field the cascade names (a formula through that link) carries the cascade's reason first, in place of the derived-field hold",
+      Ip["P-F-fA4"]["status"] == "hold" and Ip["P-F-fA4"]["reasons"] == [OUT_F["fA4"]["reason"]], Ip["P-F-fA4"]["reasons"])
+check("the summary names each out-of-scope table with who, when and why, and counts the fields out of scope by proxy",
+      po["summary"]["out_of_scope_table_list"] == ["Hidden is out of scope (decided by JV on 2026-11-20 10:00:00: not migrated)"] and po["summary"]["out_of_scope_fields"] == 2
+      and po["summary"]["out_of_scope_tables"] == 1, po["summary"])
+check("without the decisions the out table is still named", lp.build_plan(RV, CHOICES)["summary"]["out_of_scope_table_list"] == ["Hidden is out of scope"])
+check("a link to an in-scope table is not called out of scope", not any(r.startswith("out of scope") for r in I["P-F-fA5"]["reasons"]) and plan["summary"]["out_of_scope_fields"] == 0)
 check("abandoned and consolidated fields are not in the plan", not any(i["field_id"] in ("fA7", "fA8") for i in plan["items"]))
 check("a field of a blocked table is blocked and says the table is not ready", I["P-F-fC1"]["status"] == "blocked" and any("table is not ready" in r for r in I["P-F-fC1"]["reasons"]))
 

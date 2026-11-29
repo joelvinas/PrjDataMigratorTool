@@ -28,6 +28,7 @@ import loadstate as ls
 import planningtransport as pt
 import recordload as rl
 import recordmap as rm
+import scopecascade as sc
 import workfronthttp as wh
 
 STEPS = ("structure", "records", "links", "reset")
@@ -125,6 +126,16 @@ def need_tables(conn):
         raise LoadError("This database does not have the loader's state tables in their current form. Apply the migrations (python sql/apply_migrations.py, after a backup) first.", 409)
 
 
+def scope_inputs(conn, base_id):
+    """(out_tables, out_fields) for the load plan: the tables a person set out of scope, with who, when and why, and the fields that are out of scope by proxy (the same
+    cascade Git-R-Done and Run everything use, computed each time; nothing is stored)."""
+    out_tables = sc.out_decisions(conn, base_id)
+    if not out_tables:
+        return {}, {}
+    import emergency as em                               # imported here: emergency is the larger module and only this needs its formula catalog
+    return out_tables, em.formula_catalog(conn, base_id).out_of_scope
+
+
 def build(conn, base_id, only=None, include_link_fields=True):
     """(inputs, plan) for the base, limited to the chosen tables when `only` is given (a run filter; scope is never changed). A table that is not in the base or is out of
     scope is refused. This is the one place the command line and the page build the plan."""
@@ -133,13 +144,15 @@ def build(conn, base_id, only=None, include_link_fields=True):
     except store.StoreError as e:
         raise LoadError(e.message, e.status)
     inputs["link_state"] = ld.field_states(conn)
+    inputs["out_tables"], inputs["out_fields"] = scope_inputs(conn, base_id)
     chosen = sorted(set(only or [])) or None
     if chosen:
         bad = lp.unknown_tables(inputs["review"], chosen)
         if bad:
             raise LoadError("Not a table in this plan (wrong ID, or the table is out of scope): %s." % ", ".join(bad), 404)
     plan = lp.build_plan(inputs["review"], inputs["choices"], include_link_fields=include_link_fields, link_state=inputs.get("link_state"),
-                         record_counts=inputs.get("record_counts"), field_facts=inputs.get("field_facts"), only_tables=chosen)
+                         record_counts=inputs.get("record_counts"), field_facts=inputs.get("field_facts"), only_tables=chosen,
+                         out_tables=inputs.get("out_tables"), out_fields=inputs.get("out_fields"))
     return inputs, plan
 
 
