@@ -262,8 +262,20 @@ function startPage(key, hooks, wire) {
     renderNav(key);
     if (wire) wire();
     applyReady();
-    bootstrap(hooks).catch((e) => showGlobalError(e.message));
+    bootstrap(hooks).catch((e) => showGlobalError(e.message)).then(jumpToAnchor);
   });
+}
+
+/* A link from another page can name a place on this one (for example /stage1#linkdirections from Run everything). The page fills in after it loads its data, so the
+   browser's own jump happens too early; this scrolls there once the data is in, and gives keyboard focus to the first scrolling window at or after it, so the arrow keys
+   move that grid straight away. */
+function jumpToAnchor() {
+  const id = decodeURIComponent((location.hash || "").slice(1));
+  const target = id && document.getElementById(id);
+  if (!target) return;
+  target.scrollIntoView({ block: "start" });
+  const win = Array.from(document.querySelectorAll(".tablewin")).find((w) => w === target || target.contains(w) || (target.compareDocumentPosition(w) & Node.DOCUMENT_POSITION_FOLLOWING));
+  if (win) win.focus({ preventScroll: true });
 }
 
 /* Known bases for the picker: the bases already in the database (names still come from config.json). */

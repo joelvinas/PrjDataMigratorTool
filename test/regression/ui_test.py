@@ -83,6 +83,13 @@ with sync_playwright() as p:
     rows=[r.inner_text() for r in pg.query_selector_all("#linkTable tbody tr")]
     check("choosing a table keeps only fields that belong to it or point at it", len(rows)>=1 and all(opts[1][1] in r for r in rows) and len(rows)<=len(pg.eval_on_selector_all("#linkTable tbody tr","e=>e")), (opts, rows[:1]))
     pg.select_option("#linkTableFilter","")
+    # a link from Run everything: /stage1?table=X#linkdirections opens filtered on X, scrolled to the section, with the grid's window focused; hide-decided stays as it was
+    pg.goto(B+"/stage1?table="+opts[1][0]+"#linkdirections"); pg.wait_for_selector("#linkTable tbody tr", timeout=8000); pg.wait_for_timeout(300)
+    top=pg.eval_on_selector("#linkdirections","e=>e.getBoundingClientRect().top")
+    check("a link to Link directions filters on its table, scrolls there and focuses the grid's window, without ticking hide-decided",
+          pg.input_value("#linkTableFilter")==opts[1][0] and not pg.is_checked("#linkHideDone") and pg.evaluate("document.activeElement.id")=="linkWindow" and -5<=top<=200, (pg.input_value("#linkTableFilter"), top))
+    pg.goto(B+"/stage1?table=tblNoSuchTable#linkdirections"); pg.wait_for_selector("#linkTable tbody tr", timeout=8000)
+    check("a table ID that is not in the list falls back to all tables", pg.input_value("#linkTableFilter")=="", pg.input_value("#linkTableFilter"))
     check("the load order notes say it is provisional while pairs remain undecided", "provisional" in pg.inner_text("#depNotes") or "no confirmed direction" in pg.inner_text("#depNotes") or "Every direction is decided" in pg.inner_text("#linkSummary"), pg.inner_text("#depNotes")[:300])
     col=lambda sel,n:pg.eval_on_selector_all(sel+" tbody tr","(rs,n)=>rs.map(r=>r.cells[n].textContent.trim())",n)
     pg.click("#linkTable thead th:nth-child(1)"); asc=col("#linkTable",0)
