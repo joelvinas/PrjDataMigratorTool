@@ -150,7 +150,7 @@ function renderResult(j) {
   const head = j.status === "cancelled" ? "Stopped before it finished. " : "";
   const rt = r.record_type;
   setMsg("resultMsg", rt.outcome === "failed" ? "The record type could not be created, so nothing else was tried: " + rt.error
-    : head + "Table " + r.table_name + " went into Workspace " + r.workspace_id + " (record type " + rt.outcome + ").", rt.outcome === "failed" || c.failed || c.records_failed ? "warn" : "ok");
+    : head + "Table " + refText(r.table_name, r.table_id) + " went into Workspace " + r.workspace_id + " (record type " + rt.outcome + ").", rt.outcome === "failed" || c.failed || c.records_failed ? "warn" : "ok");
   const body = $("countGrid").querySelector("tbody");
   clear(body);
   [["Fields pushed clean", c.clean], ["Fields converted to PRE- text", c["pre-converted"]], ["Fields skipped", c.skipped], ["Calculated fields built as real formulas", c.formulas_built], ["Calculated fields held back (run another table first)", c.formulas_held_back], ["Fields failed (both attempts refused)", c.failed],

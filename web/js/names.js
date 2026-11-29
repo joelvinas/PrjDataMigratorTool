@@ -432,9 +432,9 @@ function renderGroupsList() {
   box.replaceChildren();
   if (!R.groups.length) { box.appendChild(el("p", { class: "hint", text: R.groups_available ? "None." : "Not available until migration 009 is applied." })); return; }
   for (const g of R.groups) {
-    const merged = g.members.filter((m) => m.role === "merged").map((m) => m.name).join(", ");
+    const merged = g.members.filter((m) => m.role === "merged").map((m) => refText(m.name, m.field_id)).join(", ");
     box.appendChild(el("div", { class: "note ok" },
-      el("b", { text: g.table_name + ": \u201c" + g.survivor_name + "\u201d survives; " + merged + (g.members.length > 2 ? " are" : " is") + " merged into it" }),
+      el("b", {}, richText(refText(g.table_name, g.table_id) + ": " + refText(g.survivor_name, g.survivor_id) + " survives; " + merged + (g.members.length > 2 ? " are" : " is") + " merged into it")),
       el("div", { class: "hint", text: "If both are filled and differ: " + g.conflict_rule_text + ". Decided by " + g.by + " on " + g.at + ": " + g.reason }),
       el("div", { class: "row" }, btn("Dissolve", () => { N.open = { kind: "dissolve", group_id: g.group_id }; render(); }, { disabled: locked })),
       N.open && N.open.kind === "dissolve" && N.open.group_id === g.group_id ? el("table", { class: "grid" }, el("tbody", {}, dissolveRow(g.group_id, 1))) : null));
@@ -498,7 +498,7 @@ function comparisonView(r) {
       el("td", { class: "hint", text: ex ? "Records to look up in Airtable: " + ex : "" }));
   });
   return el("div", { class: "note info" },
-    el("div", { text: "Compared " + fmt(r.record_count) + " saved records of " + r.table_name + (r.captured_at ? ", captured " + r.captured_at : "") + ". Only counts and record IDs are shown, never a value." }),
+    el("div", {}, richText("Compared " + fmt(r.record_count) + " saved records of " + refText(r.table_name, r.table_id) + (r.captured_at ? ", captured " + r.captured_at : "") + ". Only counts and record IDs are shown, never a value.")),
     ...r.notes.map((n) => el("div", { class: "hint", text: n })),
     el("div", { style: "overflow-x:auto" }, el("table", { class: "grid" },
       el("thead", {}, el("tr", {}, ["Field", "Against", "Verdict", "Both filled", "How they agree", "Only first", "Only second", "Both empty", "Pointers"].map((h) => el("th", { text: h })))),
