@@ -23,14 +23,55 @@ function el(tag, attrs, ...kids) {
 const clear = (n) => { while (n.firstChild) n.removeChild(n.firstChild); };
 const fmt = (n) => (n === null || n === undefined ? "" : Number(n).toLocaleString());
 
+/* A sentence from the server, shown with its names and codes made distinct (src/namedrefs.py writes them; keep the two patterns the same). A name is in square
+   brackets and shown in bold; when its Airtable ID follows in parentheses, the ID is folded away until the name is clicked, then one click selects it for copying.
+   Codes in parentheses (HTTP 400, INVALID_DATA) are shown in code style. Built from text nodes only, like everything else here. */
+const REF_ID = "(?:tbl|fld)[A-Za-z0-9]+";
+const REF_RE = new RegExp("\\[([^\\[\\]]*(?:\\[[^\\[\\]]*\\][^\\[\\]]*)*)\\](?: \\((" + REF_ID + ")\\))?", "g");
+const CODE_ONE = "(?:HTTP \\d{3}|[A-Z][A-Z0-9.-]*_[A-Z0-9_.-]{1,58})";
+const CODE_RE = new RegExp("\\((" + CODE_ONE + "(?:, " + CODE_ONE + ")*)\\)", "g");
+function refEl(name, id) {
+  if (!id) return el("b", { class: "ref", text: "[" + name + "]" });
+  return el("details", { class: "ref" }, el("summary", { text: "[" + name + "]" }), " (", el("span", { class: "refid", text: id }), ")");
+}
+function codeText(s) {
+  const out = [];
+  let at = 0;
+  for (const m of s.matchAll(CODE_RE)) {
+    out.push(s.slice(at, m.index), "(");
+    m[1].split(", ").forEach((c, i) => { if (i) out.push(", "); out.push(el("code", { class: "errcode", text: c })); });
+    out.push(")");
+    at = m.index + m[0].length;
+  }
+  out.push(s.slice(at));
+  return out.filter((x) => x !== "");
+}
+function richText(text) {
+  const s = text === null || text === undefined ? "" : String(text);
+  const out = [];
+  let at = 0;
+  for (const m of s.matchAll(REF_RE)) {
+    out.push(...codeText(s.slice(at, m.index)), refEl(m[1], m[2]));
+    at = m.index + m[0].length;
+  }
+  out.push(...codeText(s.slice(at)));
+  const frag = document.createDocumentFragment();
+  out.forEach((x) => frag.appendChild(typeof x === "string" ? document.createTextNode(x) : x));
+  return frag;
+}
+/* A table cell holding a sentence from the server (see richText). */
+const richTd = (text, cls) => el("td", { class: cls || null }, richText(text));
+
 function setMsg(id, text, kind) {
   const n = $(id);
-  n.textContent = text || "";
+  clear(n);
+  n.appendChild(richText(text || ""));
   n.className = "msg" + (kind ? " " + kind : "");
 }
 function showGlobalError(text) {
   const n = $("globalError");
-  n.textContent = text || "";
+  clear(n);
+  n.appendChild(richText(text || ""));
   n.hidden = !text;
 }
 
