@@ -143,7 +143,13 @@ check("rounds that only repeat work are not progress: each round's progress name
       (t["progress"] == bool(t["grew"] or t["newly_done"])) for t in h1["timings"] if t["phase"] is None) and h1["rounds_run"] <= 2, [t for t in h1["timings"] if t["phase"] is None])
 fixes = {t["table_name"]: t["fix"] for t in h1["tables"]}
 check("each table not done carries the one thing that unblocks it", "Link directions" in fixes["Delta"] and fixes["Gamma"] is None and "abandon the field" in fixes["Beta"] and "Load the target table" in fixes["Zeta"], fixes)
-check("no link direction was decided or changed by the run", q(hard_db, "select count(*) from link_direction_events")[0][0] == before_events and q(hard_db, "select * from field_relationships order by airtable_field_id") == before_rel)
+links = {t["table_name"]: (t["table_id"], t["fix_link"]) for t in h1["tables"]}
+check("the undecided pair links to Link directions on Stage 1, filtered to that table", links["Delta"][1] == {"href": "/stage1?table=%s#linkdirections" % links["Delta"][0], "label": "Link directions"}, links["Delta"])
+check("a data fix links to the Data types page; a fix with no page (waiting) and a done table have no link",
+      links["Beta"][1]["href"] == "/datatypes" and links["Zeta"][1] is None and links["Gamma"][1] is None, links)
+check("every fix that has a link is a fix the tool knows, and every link is a page of this app", set(oc.FIX_LINK) <= set(oc.FIX) and all(p.startswith("/") and not p.startswith("//") for p, _ in oc.FIX_LINK.values()))
+check("the table ID in a link is URL-encoded", oc.fix_link("direction", "t b&c")["href"] == "/stage1?table=t%20b%26c#linkdirections" and oc.fix_link("transient", "tX") is None and oc.fix_link(None, "tX") is None)
+check("no link direction was decided or changed by the run",q(hard_db, "select count(*) from link_direction_events")[0][0] == before_events and q(hard_db, "select * from field_relationships order by airtable_field_id") == before_rel)
 
 # ---- 5. failure memory
 h2 = run(hard_db, hard_ex, hfk)

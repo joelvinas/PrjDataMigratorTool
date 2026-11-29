@@ -32,6 +32,7 @@ import os
 import re
 import sqlite3
 import time
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 import draftmigrations as dm
@@ -72,6 +73,14 @@ FIX = {"direction": "Decide the direction of the link pair on the Link direction
        "phase_a": "Run the table's own load first (its record type is not in Planning yet).",
        "unknown": "Look at the Git-R-Done report of this step."}
 CLASS_FIX = {"data": "data", "waiting": "waiting", "transient": "transient", "partial": "waiting"}      # when the cause itself names no fix (an outcome carried from the log)
+# The page of this app where a fix is made, shown as a link beside the fix on Run everything: (path, label). "{table_id}" is filled with the table's ID. A fix that is made
+# in config.json, in Planning or by waiting has no page and no link. The report stays plain text (it is a downloaded file, where a link to the app would not work).
+FIX_LINK = {"direction": ("/stage1?table={table_id}#linkdirections", "Link directions"),
+            "out_of_scope": ("/names#tablesCard", "Table names (scope)"),
+            "extract": ("/stage1#step5", "Stage 1, step 5"),
+            "data": ("/datatypes", "Data types"),
+            "not_found": ("/emergency", "Git-R-Done"),
+            "unknown": ("/emergency", "Git-R-Done")}
 
 
 class OrchestratorError(Exception):
@@ -923,18 +932,27 @@ def table_summary(run, final):
         else:
             cls = worst(bad) if bad else ("cancelled" if "cancelled" in classes else ("done" if st["state"] == "done" else "waiting"))
         top = next((c for c in causes if c["class"] == cls), None)
+        key = _fix_key(top, cls)
         out.append({"table_id": t, "table_name": run.names.get(t, t), "state": st["state"], "class": cls, "reasons": st["reasons"], "causes": causes if cls != "done" else [],
-                    "fix": _fix_for(top, cls)})
+                    "fix": FIX[key] if key else None, "fix_link": fix_link(key, t)})
     return out
 
 
-def _fix_for(top, cls):
+def _fix_key(top, cls):
     if cls == "done":
         return None
     key = top["fix"] if top else "unknown"
     if key == "unknown":
         key = CLASS_FIX.get(cls, "unknown")
-    return FIX[key]
+    return key
+
+
+def fix_link(key, table_id):
+    """{"href", "label"} of the page where the fix `key` is made, or None when it has no page. The table ID is URL-encoded; it is an ID, never a record value."""
+    if key not in FIX_LINK:
+        return None
+    path, label = FIX_LINK[key]
+    return {"href": path.replace("{table_id}", urllib.parse.quote(table_id or "", safe="")), "label": label}
 
 
 def held_back(conn, base_id, order, names):

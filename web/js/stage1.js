@@ -220,7 +220,9 @@ function linkStatus(f) {
   return "Undecided";
 }
 
-const linkView = { table: "", hideDone: false };
+/* ?table=tblX (from Run everything's "What unblocks it") starts the filter on that table; an ID not in the list falls back to all tables. "Hide fields already decided"
+   is never ticked for you. */
+const linkView = { table: new URLSearchParams(location.search).get("table") || "", hideDone: false };
 const bracket = (s) => "[" + s + "]";
 
 /* Plain words for what a direction means, written from the point of view of the row's field. `type` is the direction (chosen or suggested). Returns a list of sentences. */

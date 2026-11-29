@@ -10,7 +10,9 @@ const initialsNow = () => $("actorInitials").value.trim();
 const actor = () => ({ actor_name: nameNow(), actor_initials: initialsNow() });
 const q = () => "base_id=" + encodeURIComponent(baseNow()) + "&stage=" + encodeURIComponent(stageNow());
 const td = (text, cls) => el("td", { class: cls || null, text: text === null || text === undefined ? "" : String(text) });
-const CLASS_ORDER = ["needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled", "done"];
+/* What unblocks a table: the fix, then a link to the page where it is made (a new tab, so this run's result stays on screen for Try again). */
+const fixCell = (t) => el("td", {}, [t.fix || ""].concat(t.fix_link ? [" ", el("a", { href: t.fix_link.href, target: "_blank", rel: "noopener", class: "fix-link", text: "Open " + t.fix_link.label })] : []));
+const CLASS_ORDER =["needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled", "done"];
 const CLASS_NAME = { needs_decision: "needs decision", structural: "structural", data: "data", transient: "transient", partial: "partial", waiting: "waiting", cancelled: "cancelled", done: "done", skipped: "skipped" };
 const CLASS_ROW = { done: "out-ok", needs_decision: "out-fail", structural: "out-fail", data: "out-fail", transient: "out-hold", partial: "out-hold", waiting: "out-hold" };
 const STATUS_NAME = { converged: "converged: every table is done", stopped_no_progress: "stopped: a round made no progress", round_cap: "stopped at the round cap", cancelled: "cancelled",
@@ -239,7 +241,7 @@ function renderResult(r, file) {
   notDone.sort((a, b) => CLASS_ORDER.indexOf(a.class) - CLASS_ORDER.indexOf(b.class) || a.table_name.localeCompare(b.table_name)).forEach((t) => {
     const btns = el("td", {}, ["run_table", "run_links"].map((a) => el("button", { type: "button", class: "small", "data-table": t.table_id, "data-action": a,
       text: a === "run_table" ? "Go step" : "Links step", title: "Record that you fixed something the tool cannot see, so this step runs on the next Go" })));
-    nb.appendChild(el("tr", { class: CLASS_ROW[t.class] || null }, [td(CLASS_NAME[t.class] || t.class), td(t.table_name), td(t.causes.map((c) => c.text + (c.codes.length ? " [" + c.codes.join(", ") + "]" : "")).join("; ")), td(t.fix), btns]));
+    nb.appendChild(el("tr", { class: CLASS_ROW[t.class] || null }, [td(CLASS_NAME[t.class] || t.class), td(t.table_name), td(t.causes.map((c) => c.text + (c.codes.length ? " [" + c.codes.join(", ") + "]" : "")).join("; ")), fixCell(t), btns]));
   });
   nb.querySelectorAll("button[data-action]").forEach((b) => b.addEventListener("click", guarded(() => retry(b.dataset.table, b.dataset.action))));
   const kb = $("skipGrid").querySelector("tbody");
