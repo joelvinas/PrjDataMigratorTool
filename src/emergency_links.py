@@ -68,11 +68,19 @@ def _loaded_counts(conn, table_id, env, ws):
     return reg, done
 
 
-def _pair(f, schema_fields):
-    """The partner field of a link, for the 'blocked' reason (names only)."""
-    inv = f.get("inverse_link_field_id")
-    other = next((x for x in schema_fields if x["field_id"] == inv), None)
-    return other["field_name"] if other else None
+def _pair(f, cat):
+    """(partner field name, partner table name) of a two-way link, for the 'blocked' reason and the advice (names only), or None for a one-way link. The partner lives in
+    the OTHER table, so it is looked up across the base (`cat`, the formula catalog: every field of the base), never among the run table's own fields. A partner whose
+    own inverse does not point back is not a real pair."""
+    other = cat.f.get(f.get("inverse_link_field_id") or "")
+    if not other or other.get("inverse_link_field_id") != f["field_id"]:
+        return None
+    return other["field_name"], cat.tables.get(other["table_id"], other["table_id"])
+
+
+def _pair_text(pair):
+    """' (pair: [Partner field] in [Other table])', or '' for a one-way link."""
+    return " (pair: %s in %s)" % pair if pair else ""
 
 
 # ------------------------------------------------------------------ the list of tables that need a second visit (nothing is sent)
@@ -98,7 +106,9 @@ def revisit(conn, base_id, table_id, env_name, ws):
                "direction": "unknown" if dec is None else ("decided" if dec else "undecided")}
         rows.append(row)
         if dec is False:
-            undecided.append({"field_id": f["field_id"], "field_name": f["field_name"], "partner": _pair(f, schema["fields"]), "target_table_name": row["target_table_name"]})
+            pair = _pair(f, cat)
+            undecided.append({"field_id": f["field_id"], "field_name": f["field_name"], "partner": pair[0] if pair else None, "partner_table_name": pair[1] if pair else None,
+                              "target_table_name": row["target_table_name"]})
         w = waits.setdefault(tgt, {"table_id": tgt, "table_name": row["target_table_name"], "in_planning": row["target_in_planning"], "link_fields": 0})
         w["link_fields"] += 1
     for h in em.link_holds(cat, table_id).values():
@@ -117,7 +127,8 @@ def revisit(conn, base_id, table_id, env_name, ws):
         elif w["registered"] and w["loaded"] < w["registered"]:
             advice.append("%s has %d of %d records loaded: links to the others will wait." % (w["table_name"], w["loaded"], w["registered"]))
     if undecided:
-        advice.append("Decide the direction of %s on the Link directions page: an undecided link is left out of the links pass (only that link)." % ", ".join(x["field_name"] for x in undecided))
+        advice.append("Decide the direction of %s on the Link directions page: an undecided link is left out of the links pass (only that link)." % ", ".join(
+            x["field_name"] + _pair_text((x["partner"], x["partner_table_name"]) if x["partner"] else None) for x in undecided))
     missing = [r for r in rows if not r["reference_field_exists"]]
     if missing:
         advice.append("%d reference field(s) will be created in %s." % (len(missing), schema["table_name"]))
@@ -190,7 +201,7 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
         fid, tgt = f["field_id"], f["linked_table_id"]
         calls.field_id = fid
         if states is not None and states.get(fid) is False:
-            row.update(status="blocked", reason="the direction of this link pair has not been decided on the Link directions page" + (" (pair: %s)" % _pair(f, schema["fields"]) if _pair(f, schema["fields"]) else ""))
+            row.update(status="blocked", reason="the direction of this link pair has not been decided on the Link directions page" + _pair_text(_pair(f, cat)))
             res["blocked"].append({"field_id": fid, "field_name": f["field_name"], "reason": row["reason"]})
             c["blocked"] += 1
             inactive.append(row)
