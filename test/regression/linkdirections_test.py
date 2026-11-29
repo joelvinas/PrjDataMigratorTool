@@ -144,6 +144,44 @@ check("a link pair that touches an out-of-scope table is not a pair to decide", 
 check("field states feed the plan: decided is True, undecided is False", ld.field_states(c)["fOC"] is True and ld.field_states(c2)["fIO"] is False)
 check("an older database without the columns reports no states", ld.field_states(sqlite3.connect(":memory:")) is None)
 
+# ---- the page and the load plan consider the same tables: only a signed 'out' leaves a table (and every pair touching it) out
+TS = {"tAc": "Accounts", "tBr": "Branches", "tPj": "Projects", "tQu": "Quotes", "tRg": "Regions"}
+FS = [("fAB", "tAc", "Branch", "tBr", "fBA", 1), ("fBA", "tBr", "Accounts", "tAc", "fAB", 0),       # Accounts <-> Branches
+      ("fPQ", "tPj", "Quotes", "tQu", "fQP", 0), ("fQP", "tQu", "Project", "tPj", "fPQ", 1),        # Projects <-> Quotes, left undecided
+      ("fPR", "tPj", "Region", "tRg", "fRP", 1), ("fRP", "tRg", "Projects", "tPj", "fPR", 0),       # Projects <-> Regions, decided
+      ("fAN", "tAc", "Name", None, None, None)]
+def scoped(out):
+    cs = make(TS, FS)
+    if out:
+        cs.execute("INSERT INTO table_scope(base_id, table_id, decision, decided_by, decided_at, reason) VALUES ('appLink', 'tBr', 'out', 'JV', '2026-11-29 09:00:00', 'not migrated')"); cs.commit()
+    ld.sync(cs, srv._link_direction_rows(cs))
+    ld.decide(cs, "JV", "fRP", "one_to_many", None, "projects belong to one region")
+    return cs
+cO, cU = scoped(True), scoped(False)
+sO, sU = ld.field_states(cO), ld.field_states(cU)
+pairs = lambda cs: sorted(sorted(f["field_id"] for f in u["fields"]) for u in srv._direction_payload(cs)["pairs"])
+check("the rule is one function: the signed 'out' tables, nothing for an undecided table, an empty set with no table_scope table",
+      ld.out_table_ids(cO) == {"tBr"} and ld.out_table_ids(cU) == set() and ld.out_table_ids(sqlite3.connect(":memory:")) == set())
+check("a pair with a table set out of scope has no field state (not False) and is not on the Link directions page", "fAB" not in sO and "fBA" not in sO and ["fAB", "fBA"] not in pairs(cO), (sO, pairs(cO)))
+check("with that table undecided (no scope row) the pair is in scope: undecided in the field states and on the page", sU.get("fAB") is False and sU.get("fBA") is False and ["fAB", "fBA"] in pairs(cU), (sU, pairs(cU)))
+check("in-scope pairs are unchanged: decided is True, undecided is False", sO["fPR"] is True and sO["fRP"] is True and sO["fPQ"] is False and sO["fQP"] is False, sO)
+check("the page and the field states list the same link fields", set(sO) == {f for p in pairs(cO) for f in p} and set(sU) == {f for p in pairs(cU) for f in p}, (sorted(sO), pairs(cO)))
+
+import loadplan as lp
+def lrow(fid, tid, name, link=None):
+    return {"field_id": fid, "table_id": tid, "table_name": TS[tid], "original": name, "data_type": "multipleRecordLinks" if link else "singleLineText", "abandoned": False,
+            "consolidated": None, "target_type": "reference" if link else "text", "core_target_type": None, "core_display_type": None,
+            "description": {"text": "Source: Airtable."}, "targets": {"planning_name": {"candidate": name, "status": "approved", "approved_name": name}}}
+def ltbl(tid, scope):
+    return {"table_id": tid, "old": TS[tid], "scope": scope, "target": "planning_only" if scope == "in" else None, "approved": True, "effective": TS[tid]}
+RVS = {"tables": [ltbl("tAc", "in"), ltbl("tBr", "out"), ltbl("tPj", "in"), ltbl("tQu", "in")],
+       "fields": [lrow("fAN", "tAc", "Name"), lrow("fAB", "tAc", "Branch", "tBr"), lrow("fPQ", "tPj", "Quotes", "tQu")]}
+FACTS = {"fAB": {"linked_table_id": "tBr", "single": True}, "fPQ": {"linked_table_id": "tQu", "single": False}}
+PI = {i["temp_id"]: i for i in lp.build_plan(RVS, {}, link_state=sO, field_facts=FACTS)["items"]}
+check("in the load plan, a link to a table set out of scope is on hold with the plain link reason, not blocked for a direction, and not in the second pass",
+      PI["P-F-fAB"]["status"] == "hold" and lp.LINK_UNDECIDED not in PI["P-F-fAB"]["reasons"] and not PI["P-F-fAB"].get("second_pass"), PI["P-F-fAB"])
+check("an undecided pair between in-scope tables is still blocked in the load plan", PI["P-F-fPQ"]["status"] == "blocked" and lp.LINK_UNDECIDED in PI["P-F-fPQ"]["reasons"], PI["P-F-fPQ"])
+
 # ---- connection-field counts and ambiguous pairs
 cc = {x["table_name"]: x for x in ld.connection_counts(srv._link_direction_rows(c))}
 check("each table's link fields are counted, each side of a pair on its own table, with the cap", cc["Orders"]["links"] == 2 and cc["Customers"]["links"] == 2 and cc["Items"]["links"] == 2 and cc["Orders"]["cap"] == 30 and cc["Orders"]["status"] == "ok", cc)

@@ -2357,8 +2357,9 @@ def api_depgraph_view(q):
 
 
 def _link_direction_rows(conn):
-    """Non-stale schema rows of the tables that are not out of scope: what the link direction screen and the load order are built from."""
-    out_ids = {r["table_id"] for r in conn.execute("SELECT table_id FROM table_scope WHERE decision='out'")}
+    """Non-stale schema rows of the tables that are not out of scope: what the link direction screen and the load order are built from. Which tables count is
+    ld.out_table_ids, the same rule ld.field_states uses for the load plan."""
+    out_ids = ld.out_table_ids(conn)
     return [r for r in conn.execute("SELECT f.*, %s AS stale FROM airtable_fields f" % STALE_SQL) if not r["stale"] and r["table_id"] not in out_ids]
 
 

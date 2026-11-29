@@ -4,7 +4,7 @@ Written 29 November 2026 for a later Claude Code session. Read README.md, CLAUDE
 
 **Branch: `feature/LinkDirectionsOutOfScope`.** It already exists: it was made from `main` (at the merge of PR #57) with this document as its first commit. Work on it; do not start another branch, and do not work on `main`. If `main` has moved on since, merge it into this branch first and say so. When the work is done, update the status line below rather than deleting this document.
 
-**Status:** not started.
+**Status:** A done on branch `feature/LinkDirectionsScopeFix` (made from `main` after PR #59 merged this brief's own branch); B in progress. A.5 (the optional out-of-scope reason in the load plan) is waiting for the owner's answer.
 
 There are two separate changes. Make them as **two commits** (A, then B).
 

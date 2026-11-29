@@ -172,6 +172,16 @@ def ambiguous(units):
     return {"total": len(amb), "undecided": sum(1 for u in amb if not u["decision"]), "by_type": dict(sorted(kinds.items()))}
 
 
+# ------------------------------------------------------------------ which tables link directions consider
+def out_table_ids(conn):
+    """The table IDs with a signed 'out' decision in table_scope: link directions leave these tables out, and every pair that touches one. Only 'out' counts; an
+    undecided table is in scope (owner, 28 November 2026, the same rule as scopecascade.out_decisions). An empty set when the database has no table_scope table.
+    The Link directions page (server._link_direction_rows) and field_states both use this, so they cannot drift apart."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='table_scope'").fetchone():
+        return set()
+    return {r[0] for r in conn.execute("SELECT table_id FROM table_scope WHERE decision='out'")}
+
+
 # ------------------------------------------------------------------ stored decisions (field_relationships)
 def has_direction_columns(conn):
     return "suggested_type" in {r[1] for r in conn.execute("PRAGMA table_info(field_relationships)")}
@@ -293,10 +303,12 @@ def mark_derived(conn, derived_keys, units):
 
 def field_states(conn):
     """{link field_id: True when its pair is decided, False when not}, for the load plan. None when the database has no direction columns (older database:
-    the plan then behaves as before). conn must return rows by name (sqlite3.Row)."""
+    the plan then behaves as before). conn must return rows by name (sqlite3.Row). Built from the same tables as the Link directions page (out_table_ids): a pair
+    that touches a table set out of scope has no entry, so the plan never blocks a link for a direction nobody can decide on that page."""
     if not has_direction_columns(conn):
         return None
+    out_ids = out_table_ids(conn)
     rows = [r for r in conn.execute("SELECT f.*, (f.updated_at < (SELECT MAX(x.updated_at) FROM airtable_fields x WHERE x.base_id = f.base_id)) AS stale FROM airtable_fields f")
-            if not r["stale"]]
+            if not r["stale"] and r["table_id"] not in out_ids]
     tables = {r["table_id"] for r in rows}
     return {f["field_id"]: u["decision"] is not None for u in build_units(rows, read_stored(conn)) for f in u["fields"] if all(x["linked_table_id"] in tables for x in u["fields"])}
