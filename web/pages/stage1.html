@@ -67,7 +67,7 @@
 <section class="card" id="step4">
   <h2><span class="num">4</span> Review load order</h2>
   <p class="hint">A table that links to another table is the child; the linked table is its parent (self-links ignored).</p>
-  <h3>Link directions</h3>
+  <h3 id="linkdirections">Link directions</h3>
   <p class="hint">Airtable creates a link on both tables of a relationship. The tool finds each pair and suggests which table is the parent from the single-or-multiple setting; a person confirms every one. Choosing on one field sets its partner (shown as auto-set), and either end can be changed. One to one and many to many also need a tiebreaker: which table loads first, or automatic (the load order settles it where it can, and the tool flags any pair it had to choose for you). The load order stays <b>provisional</b>, and the schema build stays blocked, until every pair is decided.</p>
   <div class="row">
     <label for="linkActor">Your initials</label>
