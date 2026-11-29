@@ -91,6 +91,8 @@ bad("find condition field from another table", lambda b: b["steps"][0]["conditio
 bad("condition reads a step that comes later", lambda b: b["steps"][1]["branches"][0]["conditions"]["items"][0]["left"].update(source="s6"), "earlier step")
 bad("condition source is not a record-producing step", lambda b: b["steps"][1]["branches"][1]["conditions"]["items"][0]["left"].update(source="s5"), "earlier step")
 bad("field from the wrong table for its source", lambda b: b["steps"][1]["branches"][0]["conditions"]["items"][0]["left"].update(field_id=TOTAL), "record it is read from")
+bad("the refusal names the field and both tables in brackets with their IDs", lambda b: b["steps"][1]["branches"][0]["conditions"]["items"][0]["left"].update(field_id=TOTAL),
+    "field [Total] (%s) is in table [" % TOTAL)
 bad("else branch that is not last", lambda b: b["steps"][1]["branches"].append(copy.deepcopy(b["steps"][1]["branches"][1]) | {"id": "b9"}), "only the last")
 bad("branch with no conditions", lambda b: b["steps"][1]["branches"][1].update(conditions=grp("AND")), "no conditions")
 bad("unsafe link in a setting", lambda b: b["steps"][1]["branches"][0]["steps"][1]["settings"][0].update(value_md="[x](javascript:alert(1))"), "link")

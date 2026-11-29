@@ -376,7 +376,7 @@ async function loadSavedForms() {
   const keep = sel.value;
   clear(sel);
   if (!list.length) sel.appendChild(el("option", { value: "", text: base ? "(none recorded for this base yet)" : "(none recorded yet)" }));
-  list.forEach((f) => sel.appendChild(el("option", { value: f.form_id, text: f.form_name + " [" + f.form_id + "] - " + f.versions + " version" + (f.versions > 1 ? "s" : "") })));
+  list.forEach((f) => sel.appendChild(el("option", { value: f.form_id, text: f.form_name + " (" + f.form_id + ") - " + f.versions + " version" + (f.versions > 1 ? "s" : "") })));
   if (list.some((f) => f.form_id === keep)) sel.value = keep;
   syncOpenVersions();
 }
@@ -395,7 +395,7 @@ function refreshViewPick() {
   for (const t of tables) for (const v of (t.views || [])) {
     if (v.view_type !== "form" || v.stale) continue;
     n++;
-    sel.appendChild(el("option", { value: v.view_id, "data-table": t.table_id, text: t.table_name + " / " + v.view_name + " [" + v.view_id + "]" }));
+    sel.appendChild(el("option", { value: v.view_id, "data-table": t.table_id, "data-name": v.view_name, text: "[" + t.table_name + "] / " + v.view_name + " (" + v.view_id + ")" }));
   }
   if (!n) sel.appendChild(el("option", { value: "", text: tables.length ? "(no form views in this base's schema)" : "(ingest this base's schema in Stage 1 first)" }));
   free.appendChild(el("option", { value: "", text: "Any table in the base" }));
@@ -413,8 +413,7 @@ function newFromView() {
     openSaved();
     return;
   }
-  const label = opt.textContent;
-  startNew({ form_id: opt.value, form_name: label.split(" / ")[1].replace(/ \[.*\]$/, ""), base_id: currentBase(), table_id: opt.dataset.table, view_id: opt.value });
+  startNew({ form_id: opt.value, form_name: opt.dataset.name, base_id: currentBase(), table_id: opt.dataset.table, view_id: opt.value });
   setMsg("pickMessage", "Started a new record for the Airtable form view " + opt.value + ".", "ok");
 }
 function newFree() {
@@ -469,7 +468,7 @@ async function runUsage() {
   const tb = $("usageTable").querySelector("tbody");
   clear(tb);
   for (const x of r.rows) {
-    tb.appendChild(el("tr", {}, el("td", { text: x.field_name + " [" + x.field_id + "]" }), el("td", { text: x.table_name }), el("td", { text: x.form_name }),
+    tb.appendChild(el("tr", {}, el("td", {}, refEl(x.field_name, x.field_id)), el("td", { text: x.table_name }), el("td", { text: x.form_name }),
       el("td", { class: "num", text: x.version_no }), el("td", { text: r.roles[x.role] || x.role }), el("td", { text: x.item_path }), el("td", { class: "settings", text: x.detail }),
       el("td", { text: x.workfront_dev_field_id }), el("td", { text: x.workfront_prod_field_id })));
   }

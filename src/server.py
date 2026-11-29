@@ -2178,9 +2178,10 @@ def compute_graph(conn, mode="literal", detail=None):
             u = unit_of[key]
             names = sorted(f["field_name"] for f in u["fields"] if f["table_id"] in (child, parent))
             edges.setdefault((child, parent), []).extend(names)
-            auto_added.append({"table": tables[parent] + " loads before " + tables[child], "fields": [f["table_name"] + "." + f["field_name"] for f in u["fields"]]})
+            auto_added.append({"table": "%s loads before %s" % (nr.ref(tables[parent], parent), nr.ref(tables[child], child)),
+                               "fields": ["%s in %s" % (nr.ref(f["field_name"], f["field_id"]), nr.ref(f["table_name"], f["table_id"])) for f in u["fields"]]})
         for key in loops:
-            auto_loops.append({"fields": [f["table_name"] + "." + f["field_name"] for f in unit_of[key]["fields"]]})
+            auto_loops.append({"fields": ["%s in %s" % (nr.ref(f["field_name"], f["field_id"]), nr.ref(f["table_name"], f["table_id"])) for f in unit_of[key]["fields"]]})
         for key, u in unit_of.items():
             st = "derived" if key in settled else "chosen" if key in added else "loop" if key in loops else None
             for f in u["fields"]:
@@ -2641,7 +2642,7 @@ def _save_table(job, t, row_count, nulls, sets, capped, att_stats=None):
                                  (t["base_id"], t["table_id"], fid, ext, mime, c["n"], c["bytes"], c["min"], c["max"],
                                   c["unknown"], *c["buckets"], ts))
     except sqlite3.Error as e:
-        raise DbError("Database write failed while saving %s: %s" % (t["table_name"], scrub(e)))
+        raise DbError("Database write failed while saving %s: %s" % (nr.ref(t["table_name"], t["table_id"]), scrub(e)))
 
 
 def _run_job(job):
@@ -3312,7 +3313,7 @@ def build_report(mode):
     h = []
     h.append("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
              "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-             "<title>Airtable Load Order Report</title><style>%s</style></head><body><main>" % REPORT_CSS)
+             "<title>Airtable Load Order Report</title><style>%s%s</style></head><body><main>" % (REPORT_CSS, nr.CSS))
     h.append("<h1>Airtable schema and load order report</h1>")
     h.append("<p class=\"meta\">Generated %s by the Airtable &rarr; Workfront Planning migration control plane "
              "(stage 1) from database file %s. Link handling: <strong>%s</strong>.</p>"
@@ -3483,18 +3484,18 @@ def build_report(mode):
                  "still counted both ways. Confirm each in Stage 1, step 4 (Link directions); the schema build stays blocked until then.</div>" % (dr["undecided"], dr["pairs"]))
     if dr.get("automatic_chosen"):
         h.append("<div class=\"box warn\"><strong>Automatic pairs the tool had to order:</strong> nothing else settles these, so the table that sorts first was "
-                 "loaded first. A person should confirm each.<ul>%s</ul></div>" % "".join("<li>%s</li>" % esc(x["table"]) for x in dr["automatic_chosen"]))
+                 "loaded first. A person should confirm each.<ul>%s</ul></div>" % "".join("<li>%s</li>" % nr.html(x["table"]) for x in dr["automatic_chosen"]))
     if dr.get("automatic_loops"):
         h.append("<div class=\"box warn\"><strong>Automatic pairs that form a loop:</strong> a person must choose a direction on one of them.<ul>%s</ul></div>" % "".join(
-            "<li>%s</li>" % esc(" / ".join(x["fields"])) for x in dr["automatic_loops"]))
+            "<li>%s</li>" % nr.html(" / ".join(x["fields"])) for x in dr["automatic_loops"]))
     if g.get("out_of_scope_links"):
         h.append("<div class=\"box warn\"><strong>Links to out-of-scope tables:</strong> these fields link to tables marked out of scope, so the link has "
                  "nowhere to point. A person decides: bring the table in, or drop the field.<ul>%s</ul></div>" % "".join(
-                     "<li>%s.%s links to %s</li>" % (esc(o["table_name"]), esc(o["field_name"]), esc(o["linked_table_name"])) for o in g["out_of_scope_links"]))
+                     "<li>%s</li>" % nr.html("%s in %s links to %s" % (nr.ref(o["field_name"], o.get("field_id")), nr.ref(o["table_name"], o.get("table_id")), nr.ref(o["linked_table_name"], o.get("linked_table_id")))) for o in g["out_of_scope_links"]))
     if g["unresolved_links"]:
         h.append("<div class=\"box warn\"><strong>Unresolved links:</strong> these fields link to tables that are not "
                  "in the database (ingest the other base, then recompute).<ul>%s</ul></div>" % "".join(
-                     "<li>%s.%s &rarr; %s</li>" % (esc(u["table_name"]), esc(u["field_name"]), _code(u["linked_table_id"]))
+                     "<li>%s &rarr; %s</li>" % (nr.html("%s in %s" % (nr.ref(u["field_name"], u.get("field_id")), nr.ref(u["table_name"], u.get("table_id")))), _code(u["linked_table_id"]))
                      for u in g["unresolved_links"]))
 
     # 5. Link fields
@@ -4062,9 +4063,10 @@ def normalize_form(conn, body):
                 if not f:
                     bad("%s uses a field that is not in base %s (%s)." % (where, base_id, fid or "none chosen"))
                 elif table_id and f["table_id"] != table_id:
-                    bad("%s: field %s is in table %s, but this form's table is %s." % (where, f["field_name"], f["table_name"], table_id))
+                    bad("%s: field %s is in table %s, but this form's table is %s." % (where, nr.ref(f["field_name"], fid), nr.ref(f["table_name"], f["table_id"]),
+                                                                                       nr.ref(next((x["table_name"] for x in fields.values() if x["table_id"] == table_id), table_id), table_id)))
                 if fid in placed:
-                    bad("%s: field %s already appears at item %s. A field can be placed once." % (where, f["field_name"] if f else fid, placed[fid]))
+                    bad("%s: field %s already appears at item %s. A field can be placed once." % (where, nr.ref(f["field_name"], fid) if f else nr.ref(fid), placed[fid]))
                 elif fid:
                     placed[fid] = path
                 if typ == "field":
@@ -4702,7 +4704,7 @@ def normalize_automation(conn, body):
             if not f:
                 bad("%s uses a field that is not in base %s (%s)." % (where, base_id, fid or "none chosen"))
             elif table_id and role in ("set", "read") and f["table_id"] != table_id:
-                bad("%s: field %s is in table %s, not the step's table %s." % (where, f["field_name"], f["table_name"], tables.get(table_id, table_id)))
+                bad("%s: field %s is in table %s, not the step's table %s." % (where, nr.ref(f["field_name"], fid), nr.ref(f["table_name"], f["table_id"]), nr.ref(tables.get(table_id, table_id), table_id)))
             out.append({"field_id": fid, "role": role, "value": text(r.get("value"), 2000, "a field value", where)})
         return out
 
@@ -4804,7 +4806,7 @@ def normalize_automation(conn, body):
         if not f:
             bad("The trigger watches a field that is not in base %s (%s)." % (base_id, fid))
         elif trig["table_id"] and f["table_id"] != trig["table_id"]:
-            bad("The trigger watches %s, which is not in the trigger's table." % f["field_name"])
+            bad("The trigger watches %s, which is not in the trigger's table." % nr.ref(f["field_name"], fid))
         watched.append(fid)
     trig["watched_field_ids"] = list(dict.fromkeys(watched))
     if ttype == "record_matches":
@@ -4850,7 +4852,8 @@ def normalize_automation(conn, body):
                     source_ok(lf["source"], "a condition's record source")
                     src_tbl = tbl_of.get(lf["source"]) if lf["source"] else trig["table_id"]
                 if src_tbl and f["table_id"] != src_tbl:
-                    bad("%s: field %s is in table %s, but the record it is read from is in table %s." % (where, f["field_name"], f["table_name"], tables.get(src_tbl, src_tbl)))
+                    bad("%s: field %s is in table %s, but the record it is read from is in table %s." % (where, nr.ref(f["field_name"], f["field_id"]), nr.ref(f["table_name"], f["table_id"]),
+                                                                                                  nr.ref(tables.get(src_tbl, src_tbl), src_tbl)))
         if it.get("type") == "action" and it.get("action_type") == "update_record":
             source_ok(it.get("record_source"), "the record to update")
         if it.get("type") == "repeat" and it.get("over_source"):
