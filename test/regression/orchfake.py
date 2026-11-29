@@ -131,8 +131,9 @@ TABLES = (("tAlp", "Alpha"), ("tBet", "Beta"), ("tGam", "Gamma"), ("tHub", "Hub"
 HARD_TABLES = (("tDel", "Delta"), ("tZet", "Zeta"), ("tOut", "Outside"))
 
 
-def build(dbp, extract, order=None, hard=False, decide=True):
-    """Make the fabricated base in a new database `dbp` (from the schema library) with saved record files under `extract`. `order` sets the saved load order (table IDs)."""
+def build(dbp, extract, order=None, hard=False, decide=True, merged=False):
+    """Make the fabricated base in a new database `dbp` (from the schema library) with saved record files under `extract`. `order` sets the saved load order (table IDs).
+    `merged` gives Gamma a second link to Hub that a consolidation group merges into Gamma Hub (the links pass never makes it, so it must not keep Gamma from done)."""
     c = sqlite3.connect(dbp)
     c.row_factory = sqlite3.Row
     c.executescript(open(os.path.join(ROOT, "sql", "DatabaseSchemaLibrary.sql"), encoding="utf-8").read())
@@ -164,6 +165,10 @@ def build(dbp, extract, order=None, hard=False, decide=True):
         link("tDel", "fDelAlp", "Delta Alpha", "tAlp", rows=1)
         link("tZet", "fZetHub", "Zeta Hub", "tHub", rows=1)
         c.execute("insert into table_scope(base_id, table_id, decision, decided_by, reason) values (?,?,?,?,?)", (BASE, "tOut", "out", "T", "test: out of scope"))
+    if merged:
+        link("tGam", "fGamHub2", "Gamma Hub Again", "tHub", rows=1)
+        c.execute("insert into field_groups(group_id, base_id, table_id, survivor_field_id, conflict_rule, reason, decided_by) values (1,?,?,?,?,?,?)", (BASE, "tGam", "fGamHub", "review", "test: one link twice", "T"))
+        c.executemany("insert into field_group_members(group_id, field_id, member_order) values (1,?,?)", [("fGamHub", 0), ("fGamHub2", 1)])
     if order:
         for n, tid in enumerate(order, 1):
             c.execute("insert into dependency_matrix(table_id, table_name, parent_table_ids, load_order_sequence, dependency_depth) values (?,?,?,?,?)", (tid, names[tid], "", n, 0))
@@ -185,7 +190,7 @@ def build(dbp, extract, order=None, hard=False, decide=True):
                   {"id": "recA2", "fields": {"fAlpName": v("a2"), "fAlpBet": ["recB2"], "fAlpHub": ["recH1"]}}])
     save("tBet", [{"id": "recB1", "fields": {"fBetName": v("b1"), "fBetAlp": ["recA1"], "fBetHub": ["recH2"], "fBetBad": v("x")}},
                   {"id": "recB2", "fields": {"fBetName": v("b2"), "fBetAlp": ["recA2"], "fBetBad": v("y")}}])
-    save("tGam", [{"id": "recG1", "fields": dict({"fGamName": v("g1"), "fGamHub": ["recH1", "recH2"]}, **({"fGamOut": ["recO1"]} if hard else {}))}])
+    save("tGam", [{"id": "recG1", "fields": dict({"fGamName": v("g1"), "fGamHub": ["recH1", "recH2"]}, **({"fGamOut": ["recO1"]} if hard else {}), **({"fGamHub2": ["recH2"]} if merged else {}))}])
     save("tHub", [{"id": "recH1", "fields": dict({"fHubName": v("h1")}, **({"fHubDel": ["recD1"]} if hard else {}))}, {"id": "recH2", "fields": {"fHubName": v("h2")}}])
     if hard:
         save("tDel", [{"id": "recD1", "fields": {"fDelName": v("d1"), "fDelHub": ["recH1"], "fDelAlp": ["recA1"]}}])

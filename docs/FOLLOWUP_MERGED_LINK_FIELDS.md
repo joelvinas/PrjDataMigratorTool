@@ -4,7 +4,7 @@ Written 28 November 2026 at the end of the Run everything work, for a later Clau
 
 **Branch: `feature/GitRDoneMergedLinkFields`.** It already exists: it was made from `main` with this document as its first commit. Work on it (`git checkout feature/GitRDoneMergedLinkFields`, after `git fetch` if it was pushed); do not start another branch, and do not work on `main`. If `main` has moved on since, merge or rebase it into this branch first and say so. When the fix is done, update the status line below rather than deleting this document.
 
-**Status:** not started.
+**Status:** done, 29 November 2026, on this branch. `emergency_links.handles_link` is the one rule for which link fields the links pass handles; `link_fields` and `table_states` both use it, and `table_states` works out the merged set once per base with `emergency.merged_field_ids` (no field counts as merged without migration 009). `tableflush.linking_fields` and `inbound_tables` were checked and left as they are: a merged or abandoned link there only reopens a record's links marker, and the links pass then resends only the links it handles, which is harmless. Tests: `emergency_links_test.py` (a merged, an abandoned and an ordinary link; without the group; without migration 009) and `orchestrator_test.py` (`orchfake.build(merged=True)` converges with every table done). Both fail with the old rule.
 
 ## The problem
 

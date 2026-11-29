@@ -329,5 +329,66 @@ check("Orders stays yellow while one of its links waits for a record that is not
 conn = sqlite3.connect(dbp); conn.row_factory = sqlite3.Row
 check("a table that was never run is 'new' and is judged by the load order only", el.table_states(conn, "appNOBASE", "dev", "wsDev", ["tOrd"])["tOrd"]["state"] == "new")
 conn.close()
+
+# ---- a merged link field never keeps a table from done: the links pass and the table list share one rule (handles_link)
+check("the shared rule: an ordinary link counts; an abandoned one, a merged one and one with no linked table do not",
+      el.handles_link({"data_type": "multipleRecordLinks", "linked_table_id": "tX", "abandoned": False, "merged": False})
+      and not el.handles_link({"data_type": "multipleRecordLinks", "linked_table_id": "tX", "abandoned": True, "merged": False})
+      and not el.handles_link({"data_type": "multipleRecordLinks", "linked_table_id": "tX", "abandoned": False, "merged": True})
+      and not el.handles_link({"data_type": "multipleRecordLinks", "linked_table_id": None, "abandoned": False, "merged": False})
+      and not el.handles_link({"data_type": "singleLineText", "linked_table_id": "tX", "abandoned": False, "merged": False}))
+BASE = "appMerged0001"                                   # a second fabricated base: Alpha links to Beta three times
+dbp = os.path.join(tmp, "merged.db")
+c = sqlite3.connect(dbp); c.row_factory = sqlite3.Row
+c.executescript(open(os.path.join(ROOT, "sql", "DatabaseSchemaLibrary.sql"), encoding="utf-8").read())
+for tid, nm, prim in (("tAlp", "Alpha", "fAName"), ("tBet", "Beta", "fBName")):
+    c.execute("insert into airtable_tables(table_id, base_id, table_name, primary_field_id) values (?,?,?,?)", (tid, BASE, nm, prim))
+fld("tAlp", "Alpha", "fAName", "Alpha Name", "singleLineText", is_primary_field=1)
+fld("tAlp", "Alpha", "fABeta", "Beta", "multipleRecordLinks", linked_table_id="tBet", inverse_link_field_id="fBAlp", prefers_single_record_link=0)
+fld("tAlp", "Alpha", "fABeta2", "Beta Again", "multipleRecordLinks", linked_table_id="tBet", prefers_single_record_link=0)      # merged into Beta below
+fld("tAlp", "Alpha", "fAOld", "Old Beta", "multipleRecordLinks", linked_table_id="tBet", prefers_single_record_link=0)         # abandoned below
+fld("tBet", "Beta", "fBName", "Beta Name", "singleLineText", is_primary_field=1)
+fld("tBet", "Beta", "fBAlp", "Alpha", "multipleRecordLinks", linked_table_id="tAlp", inverse_link_field_id="fABeta", prefers_single_record_link=0)
+c.execute("insert into field_names(airtable_field_id, abandoned) values ('fAOld', 1)")
+c.execute("insert into field_groups(group_id, base_id, table_id, survivor_field_id, conflict_rule, reason, decided_by) values (1, ?, 'tAlp', 'fABeta', 'review', 'the same link twice', 'JV')", (BASE,))
+c.executemany("insert into field_group_members(group_id, field_id, member_order) values (1, ?, ?)", [("fABeta", 0), ("fABeta2", 1)])
+c.commit()
+ld.sync(c, [r for r in c.execute("select * from airtable_fields")]); c.commit()
+ld.decide(c, "JV", "fABeta", "many_to_many", "automatic", "test"); c.commit(); c.close()
+os.makedirs(os.path.join(extract, BASE))
+save("tAlp", [{"id": "recA1", "fields": {"fAName": SECRET + " a1", "fABeta": ["recB1"], "fABeta2": ["recB2"], "fAOld": ["recB2"]}},
+              {"id": "recA2", "fields": {"fAName": SECRET + " a2", "fABeta2": ["recB1"]}}])
+save("tBet", [{"id": "recB1", "fields": {"fBName": SECRET + " b1", "fBAlp": ["recA1"]}}, {"id": "recB2", "fields": {"fBName": SECRET + " b2"}}])
+fm = Fake()
+go(fm, "tBet"); ga = go(fm, "tAlp")
+bym = {f["field_id"]: f for f in ga["fields"]}
+check("Go leaves every link field to the links pass, as before", all(bym[k]["outcome"] == "skipped" and bym[k]["reason"] == "skipped (links later)" for k in ("fABeta", "fABeta2", "fAOld")),
+      {k: (v["outcome"], v["reason"]) for k, v in bym.items()})
+ra, rb = links(fm, "tAlp"), links(fm, "tBet")
+check("the links pass makes one reference field per side: never one for the merged or the abandoned link", sorted(x[2]["displayName"] for x in fm.ref_posts()) == ["Alpha", "Beta"]
+      and ra["counts"]["records_failed"] == 0 and rb["counts"]["records_failed"] == 0, ([x[2]["displayName"] for x in fm.ref_posts()], ra["counts"]))
+def mstates():
+    conn = sqlite3.connect(dbp); conn.row_factory = sqlite3.Row
+    try:
+        return el.table_states(conn, BASE, "dev", "wsDev", ["tBet", "tAlp"])
+    finally:
+        conn.close()
+st = mstates()
+check("a table whose only unmade link field is merged is done (green), and so is the table it links to", st["tAlp"]["state"] == "done" and st["tAlp"]["reasons"] == [] and st["tBet"]["state"] == "done", st)
+rva = asking(el.revisit, "tAlp", "dev", "wsDev")
+check("the second-visit list agrees: no visit needed, and the merged and abandoned links are not listed", not rva["needs_visit"] and [x["field_id"] for x in rva["link_fields"]] == ["fABeta"], (rva["needs_visit"], rva["link_fields"], rva["advice"]))
+conn = sqlite3.connect(dbp)
+conn.execute("update field_names set abandoned=0 where airtable_field_id='fAOld'"); conn.commit(); conn.close()
+st = mstates()
+check("a link that is neither merged nor abandoned still counts: once Old Beta is no longer abandoned, Alpha needs another pass for its reference field", st["tAlp"]["state"] == "again"
+      and st["tAlp"]["reasons"] == ["1 reference field(s) are not made yet"], st["tAlp"])
+conn = sqlite3.connect(dbp)
+conn.execute("update field_names set abandoned=1 where airtable_field_id='fAOld'"); conn.execute("delete from field_group_members"); conn.execute("delete from field_groups"); conn.commit(); conn.close()
+st = mstates()
+check("without the consolidation group the second link is an ordinary one again and counts", st["tAlp"]["state"] == "again" and st["tAlp"]["reasons"] == ["1 reference field(s) are not made yet"], st["tAlp"])
+conn = sqlite3.connect(dbp)
+conn.executescript("DROP TABLE field_group_members; DROP TABLE field_groups;"); conn.close()
+st = mstates()
+check("a database without migration 009 still works: no field counts as merged", st["tAlp"]["state"] == "again" and st["tBet"]["state"] == "done", st)
 print("DONE" if ok else "SOME CHECKS FAILED")
 sys.exit(0 if ok else 1)
