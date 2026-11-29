@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Emergency mode reports of one Go run: a field report (MHTML), an API log report (MHTML) and a CSV of the same field rows. Standard library only.
 
-Same folder, same name stem: <base>_<table>_<timestamp>_fields.mhtml, ..._apilog.mhtml and ..._fields.csv. The files hold field and table names, IDs, counts, option names,
+Same folder, same name stem: <base>_<table>_<yyyymmdd-hhmmss>_fields.mhtml, ..._apilog.mhtml and ..._fields.csv. The files hold field and table names, IDs, counts, option names,
 formula text and short error texts: never a record value and never a token or header (the HTTP layer never hands them over, and every text passes redact() on the way out).
 Pure functions plus one writer; the caller supplies the MHTML wrapper and the stylesheet the load order report already uses, so the look is the same. Deterministic apart from
 the timestamps the run recorded.
@@ -25,8 +25,10 @@ CSV_HEADER = ["base_name", "base_id", "table_name", "table_id", "airtable_field_
 
 
 def stem(result):
+    """Git-R-Done_<base>_<table>_<yyyymmdd-hhmmss>: the run's start to the second, so two runs of one table in the same minute (a Run everything round) keep their own files.
+    Files written before 28 November 2026 end in <yyyymmdd-hhmm> (minutes only); migrationreports.read_run_types reads both."""
     ts = re.sub(r"[^0-9]", "", result["started_at"])
-    ts = ts[:8] + "-" + ts[8:12]
+    ts = ts[:8] + "-" + ts[8:14]
     safe = lambda x: re.sub(r"[^A-Za-z0-9_-]", "", x)
     return "Git-R-Done_%s_%s_%s" % (safe(result["base_id"]), safe(result["table_id"]), ts)
 
