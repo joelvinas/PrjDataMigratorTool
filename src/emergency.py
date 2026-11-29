@@ -86,6 +86,18 @@ def _tables_in(conn):
     return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
 
 
+def merged_field_ids(conn, base_id):
+    """The field IDs of the base that a consolidation group merged into another field (every member but the survivor, live groups only). Worked out once per base; used by
+    load_schema and by the links pass's table list (emergency_links.table_states), so both agree on which fields are merged. Consolidation is optional: a database without
+    migration 009, or groups that cannot be read, means no field counts as merged."""
+    try:
+        data = fs.load_fields(conn, base_id)
+        groups, _ok = fs.read_groups(conn, base_id)
+        return set(fgp.merged_ids(fs._live_groups(groups, data)))
+    except Exception:
+        return set()
+
+
 def load_schema(conn, base_id, table_id):
     """{table_name, fields: [dict per field, sorted by name then ID], suggestions, defaults}. Schema and profile numbers only; no record value."""
     t = conn.execute("SELECT table_name FROM airtable_tables WHERE base_id=? AND table_id=?", (base_id, table_id)).fetchone()
@@ -102,13 +114,7 @@ def load_schema(conn, base_id, table_id):
     defaults = {}
     if "data_type_defaults" in have:
         defaults = {r["airtable_type"]: r["default_type"] for r in conn.execute("SELECT airtable_type, default_type FROM data_type_defaults WHERE system='planning'") if r["default_type"]}
-    merged = set()
-    try:
-        data = fs.load_fields(conn, base_id)
-        groups, _ok = fs.read_groups(conn, base_id)
-        merged = set(fgp.merged_ids(fs._live_groups(groups, data)))
-    except Exception:                                    # consolidation is optional: without it no field is treated as merged
-        merged = set()
+    merged = merged_field_ids(conn, base_id)
     suggestions = _suggestions(conn, base_id)
     fields = []
     for r in rows:

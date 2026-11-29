@@ -36,10 +36,16 @@ import scopecascade as sc
 CONNECTION_CAP = 500         # connections per reference field (Planning API v2 reference; not yet tested)
 
 
+def handles_link(f):
+    """THE rule for which link fields the links pass handles, shared by link_fields (what the pass sends) and table_states (what keeps a table from done), so the two cannot drift
+    apart: a real link to another record type (a linked table is named) that nobody abandoned and no consolidation group merged into another field. `f` needs data_type,
+    linked_table_id, abandoned and merged. A link out of scope by proxy (to a table signed out of scope) is left out separately by each caller (scopecascade)."""
+    return f["data_type"] == "multipleRecordLinks" and bool(f.get("linked_table_id")) and not f["abandoned"] and not f["merged"]
+
+
 def link_fields(schema):
-    """The link fields of the table this pass handles, sorted: a real link to another record type that nobody abandoned or merged."""
-    return sorted([f for f in schema["fields"] if f["data_type"] == "multipleRecordLinks" and f.get("linked_table_id") and not f["abandoned"] and not f["merged"]],
-                  key=lambda f: (f["field_name"].lower(), f["field_id"]))
+    """The link fields of the table this pass handles (handles_link), sorted."""
+    return sorted([f for f in schema["fields"] if handles_link(f)], key=lambda f: (f["field_name"].lower(), f["field_id"]))
 
 
 def _directions(conn):
@@ -416,7 +422,8 @@ def visit_order(order, again, forward):
 def table_states(conn, base_id, env_name, ws, order):
     """{table ID: {state, reasons, waits_on}} for the tables of `order` (the load order, table IDs). state is 'new' (no record type in Planning yet), 'done' (100%: nothing more to do) or
     'again' (run, but another pass is needed). A run table needs another pass when its records are not all loaded, or it has link fields whose reference field is not made yet or whose
-    links are not all set. A field held back for a person to create by hand does not count: it is a person's step, listed on the Links card. `waits_on` lists the tables its links point
+    links are not all set. Which link fields count is handles_link, the rule the links pass uses (abandoned and merged ones are left out), less the links to a table out of
+    scope. A field held back for a person to create by hand does not count: it is a person's step, listed on the Links card. `waits_on` lists the tables its links point
     to that come later in `order`. Schema and ID map only; nothing is sent."""
     ws = ws or ""
     pos = {t: i for i, t in enumerate(order)}
@@ -428,9 +435,11 @@ def table_states(conn, base_id, env_name, ws, order):
     out_tables = set(sc.out_decisions(conn, base_id))        # a link to a table set out of scope is out of scope by proxy: it is not set, so it never keeps a table from done
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name='field_names'").fetchone():
         abandoned = {r[0] for r in conn.execute("SELECT airtable_field_id FROM field_names WHERE abandoned=1")}
+    merged = em.merged_field_ids(conn, base_id)              # once per base; a merged link field is never made by the links pass, so it never keeps a table from done
     links = {}
     for r in conn.execute("SELECT table_id, field_id, linked_table_id FROM airtable_fields WHERE base_id=? AND data_type='multipleRecordLinks' AND linked_table_id IS NOT NULL ORDER BY table_id, field_id", (base_id,)):
-        if r[1] not in abandoned and r[2] not in out_tables:
+        f = {"data_type": "multipleRecordLinks", "linked_table_id": r[2], "abandoned": r[1] in abandoned, "merged": r[1] in merged}
+        if handles_link(f) and r[2] not in out_tables:
             links.setdefault(r[0], []).append((r[1], r[2]))
     expected = {r[0]: r[1] or 0 for r in conn.execute("SELECT table_id, MAX(row_count) FROM airtable_fields WHERE base_id=? GROUP BY table_id", (base_id,))}
     registered = {r[0]: r[1] for r in conn.execute("SELECT table_id, COUNT(*) FROM source_records WHERE base_id=? GROUP BY table_id", (base_id,))}

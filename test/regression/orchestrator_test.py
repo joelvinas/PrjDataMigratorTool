@@ -68,6 +68,13 @@ for label, order in (("no saved order", None), ("hub first", ["tHub", "tGam", "t
     if label == "hub first":
         check("the steps go phase A for every table before any phase B", [s["phase"] for s in r["steps"]] == sorted([s["phase"] for s in r["steps"]]))
         check("phase A takes the saved load order", [s["table_name"] for s in r["steps"] if s["phase"] == "A"] == ["Hub", "Gamma", "Beta", "Alpha"], [s["table_name"] for s in r["steps"]])
+mdb, mex = setup("conv_merged", merged=True)
+mfk = of.Fake()
+mr = run(mdb, mex, mfk)
+check("a link field merged by a consolidation group does not keep its table from done: the run converges with Gamma done and no waiting cause",
+      mr["status"] == "converged" and tclass(mr)["Gamma"] == "done" and all(t["state"] == "done" for t in mr["tables"]) and not any(t["causes"] for t in mr["tables"]), (mr["status"], mr["tables"]))
+check("the merged link is never made: the same five links are sent as without it", sum(len(p[2]) for p in mfk.link_patches()) == 5, [len(p[2]) for p in mfk.link_patches()])
+check("a second Go on that base does nothing: Gamma is not visited again", run(mdb, mex, mfk)["steps"] == [])
 conv_db, conv_ex, conv_fk = dbp, ex, fk
 r2 = run(conv_db, conv_ex, conv_fk)
 check("a second Go on a finished base does nothing and says converged", r2["status"] == "converged" and r2["steps"] == [] and r2["rounds_run"] == 1, r2["steps"])
