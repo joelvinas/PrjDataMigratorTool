@@ -44,6 +44,7 @@ import postmantests
 import sandboxplan
 import linkdirections as ld
 import scopecascade as sc
+import namedrefs as nr
 import loadconfig
 import loadreset
 import tableflush
@@ -7094,7 +7095,7 @@ def _run_corefields_job(job):
         s = job.summary
         final = "cancelled" if s.get("cancelled") else ("stopped on error" if s.get("error") else "done")
         if s.get("error"):
-            job.error = "Stopped at row %s (%s): %s" % (s["error"]["row"], s["error"]["name"], s["error"]["message"])
+            job.error = "Stopped at row %s (%s): %s" % (s["error"]["row"], nr.ref(s["error"]["name"]), s["error"]["message"])
     except AppError as e:
         job.error = loadconfig.redact(e.message, secrets)
     except Exception as e:

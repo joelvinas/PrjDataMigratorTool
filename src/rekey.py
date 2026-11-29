@@ -18,6 +18,7 @@ import re
 from html import escape
 
 import loadrun as lr
+import namedrefs as nr
 
 PHRASE = "REKEY RECORD TYPES"
 ACTOR_MAX, REASON_MAX = 40, 500
@@ -123,7 +124,7 @@ def run(rows, tr, table_ids, progress=None, should_stop=None):
             continue
         try:
             tr.set_primary_field(r["record_type_id"], r["planning_field_id"])
-            res.update(outcome="rekeyed", detail="the primary field is now %s" % r["planning_field_name"])
+            res.update(outcome="rekeyed", detail="the primary field is now %s" % nr.ref(r["planning_field_name"]))
             r.update(status="already", reason="it is already the primary field")
         except Exception as e:
             res.update(outcome="failed", detail=lr.scrub(e))
@@ -153,7 +154,7 @@ def report_html(info, css, redact=lambda t: t):
         c[r["outcome"]] = c.get(r["outcome"], 0) + 1
     h = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Re-key record types</title><style>%s'
          ".tablewin{overflow:auto;max-height:80vh;border:1px solid #d5d9e2;border-radius:4px;margin:8px 0}.tablewin table{margin:0}.tablewin th{position:sticky;top:0;background:#eef1f8}"
-         ".tablewin:focus-visible{outline:2px solid currentColor;outline-offset:-2px}.ok{color:#1d6b43}.bad{color:#a62b1f;font-weight:700}</style></head><body><main>" % css]
+         ".tablewin:focus-visible{outline:2px solid currentColor;outline-offset:-2px}.ok{color:#1d6b43}.bad{color:#a62b1f;font-weight:700}%s</style></head><body><main>" % (css, nr.CSS)]
     h.append("<h1>Re-key record types</h1>")
     h.append('<p class="meta">Base %s (%s), Planning Workspace %s (stage %s). Run %s to %s (UTC). Decided by <strong>%s</strong>. Names, IDs and counts only.</p>'
              % (_e(info.get("base_name") or ""), _e(info["base_id"]), _e(info["workspace_id"]), _e(info["stage"]), _e(info["started_at"]), _e(info["finished_at"]), _e(info["actor"])))
@@ -167,7 +168,7 @@ def report_html(info, css, redact=lambda t: t):
     for r in info["results"]:
         b = before.get(r["table_id"]) or {}
         h.append("<tr><td>%s (%s)</td><td>%s</td><td>%s</td><td>%s</td><td><strong>%s</strong></td><td>%s</td></tr>" % (_e(r["table_name"]), _e(r["table_id"]), _e(r["record_type_id"]), _e(r["planning_field_name"]),
-                                                                                                             _e(b.get("current_primary_name") or b.get("current_primary_id") or ""), _e(r["outcome"]), _e(redact(r["detail"]))))
+                                                                                                             _e(b.get("current_primary_name") or b.get("current_primary_id") or ""), _e(r["outcome"]), nr.html(redact(r["detail"]))))
     h.append("</tbody></table></div></main></body></html>")
     return "".join(h)
 

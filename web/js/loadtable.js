@@ -127,7 +127,7 @@ function renderCheck(c) {
   setMsg("checkMsg", c.can_continue
     ? "Clear: " + fmt(k.ready) + " item(s) ready, " + fmt(k.hold) + " on hold (skipped), 0 blocked. Step 2 is open."
     : "Blocked: " + fmt(k.blocked) + " item(s) blocked (" + fmt(k.ready) + " ready, " + fmt(k.hold) + " on hold). Fix what is listed below, then check again. Nothing below opens until then.", c.can_continue ? "ok" : "err");
-  fillGrid("reasonGrid", "reasonWin", c.reasons, (r) => [td(r.status), td(r.reason), td(r.count, "num", r.count), td(r.examples.join(", "))]);
+  fillGrid("reasonGrid", "reasonWin", c.reasons, (r) => [td(r.status), richTd(r.reason), td(r.count, "num", r.count), td(r.examples.join(", "))]);
   $("depHead").hidden = c.dependencies.length === 0;
   fillGrid("depGrid", "depWin", c.dependencies, (d) => [td(d.name + " (" + d.table_id + ")"), td(d.link_fields, "num", d.link_fields), td(d.record_type || "not created yet"), td(fmt(d.records_done) + " of " + fmt(d.registered), "num", d.records_done),
     td(d.loaded ? "yes" : "no - links to it wait")]);
@@ -253,18 +253,18 @@ function renderResult(j) {
     const bad = (r.counts && r.counts.failed) || 0;
     setMsg("structMsg", (r.dry_run ? "Dry run (nothing was sent): " : r.cancelled ? "Stopped part way: " : "Done: ") + countsText(r.counts) + "." + (r.unfinished_before && r.unfinished_before.length ? " " + r.unfinished_before.length + " item(s) from an earlier run were started and not finished; they were tried again." : "")
       + (r.dependency_tables && r.dependency_tables.length ? " Empty record type(s) for linked table(s): " + r.dependency_tables.join(", ") + "." : "") + (bad ? " Fix the cause shown in the detail column and run it again; only what failed is tried again." : ""), bad || r.cancelled ? "warn" : "ok");
-    fillGrid("structGrid", "structWin", r.items || [], (x) => [td(KIND[x.kind] || x.kind), td(x.airtable_field_id), td(x.name), td(OUTCOME[x.outcome] || x.outcome), td(x.detail)], (x) => OUTCOME_ROW[x.outcome] || null);
+    fillGrid("structGrid", "structWin", r.items || [], (x) => [td(KIND[x.kind] || x.kind), td(x.airtable_field_id), td(x.name), td(OUTCOME[x.outcome] || x.outcome), richTd(x.detail)], (x) => OUTCOME_ROW[x.outcome] || null);
   } else if (j.step === "records") {
     if (j.status === "failed") return setMsg("recMsg", failMsg(j), "err");
     if (r.dry_run) setMsg("recMsg", "Dry run (nothing was sent): " + fmt(r.in_file) + " record(s) in the saved file; " + fmt(r.registered) + " registered, " + fmt(r.done) + " already loaded; would send " + fmt(r.would_send) + " in " + fmt(r.batches) + " call(s) of up to " + fmt(r.batch_size) + ".", "ok");
     else setMsg("recMsg", (r.cancelled ? "Stopped between batches: " : "Done: ") + fmt(r.created) + " created, " + fmt(r.failed) + " failed" + (r.problems ? ", " + fmt(r.problems) + " value(s) did not fit their field and were left out" : "") + "." + (r.note ? " " + r.note : "")
       + (r.failures_total > r.failures.length ? " Showing the first " + fmt(r.failures.length) + " of " + fmt(r.failures_total) + " failures." : "") + (r.failed ? " Failed records stay pending and are tried again on the next run." : ""), r.failed || r.cancelled ? "warn" : "ok");
-    fillGrid("recFailGrid", "recFailWin", r.failures || [], (x) => [td(x.record_id), td(x.reason)]);
+    fillGrid("recFailGrid", "recFailWin", r.failures || [], (x) => [td(x.record_id), richTd(x.reason)]);
   } else if (j.step === "links") {
     if (j.status === "failed") return setMsg("linkMsg", failMsg(j), "err");
     setMsg("linkMsg", r.dry_run ? "Dry run (nothing was sent): " + fmt(r.pending) + " record(s) are waiting for their links." : (r.cancelled ? "Stopped: " : "Done: ") + fmt(r.updated) + " updated, " + fmt(r.waiting) + " waiting for a linked record that is not loaded yet, " + fmt(r.failed) + " failed." + (r.note ? " " + r.note : ""),
       r.failed || r.waiting || r.cancelled ? "warn" : "ok");
-    fillGrid("linkFailGrid", "linkFailWin", r.failures || [], (x) => [td(x.record_id), td(x.reason)]);
+    fillGrid("linkFailGrid", "linkFailWin", r.failures || [], (x) => [td(x.record_id), richTd(x.reason)]);
   } else if (j.step === "reset") {
     if (j.status === "failed") return setMsg("resetMsg", failMsg(j), "err");
     const w = r.wipe;

@@ -15,6 +15,8 @@ shorten a description). Only the Planning items of the plan are checked (Core ha
     select options                  a non-blank name, unique without regard to letter case, within one field
     records per record type         25,000  (needs the profile row count; see check_record_counts)
 """
+import namedrefs as nr
+
 MAX_RECORD_TYPES = 100
 MAX_FIELDS = 500
 MAX_LONG_TEXT = 20
@@ -101,7 +103,7 @@ def check_core_history(core_counts, table_names=None):
         return []
     rows = sorted(core_counts.items(), key=lambda kv: (-(kv[1] or 0), str(table_names.get(kv[0], kv[0])).lower(), kv[0]))
     return [_f("core_history", "Core", "%s records are profiled across the %d table(s) that land in Core, and the design assumes fewer than %d historical objects. Largest: %s." % (
-        format(total, ","), len(core_counts), CORE_HISTORY_MAX, "; ".join("%s (%s)" % (table_names.get(t, t), format(n or 0, ",")) for t, n in rows[:5])), count=total, cap=CORE_HISTORY_MAX)]
+        format(total, ","), len(core_counts), CORE_HISTORY_MAX, "; ".join("%s: %s" % (nr.ref(table_names.get(t, t), t), format(n or 0, ",")) for t, n in rows[:5])), count=total, cap=CORE_HISTORY_MAX)]
 
 
 def check_record_counts(table_counts, table_names=None):

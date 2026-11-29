@@ -22,6 +22,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import calcpreflight as cpf
+import namedrefs as nr
 from workfronthttp import HttpError
 
 STEPS = ("none", "created", "attached", "expression_written", "verified")
@@ -151,14 +152,14 @@ class _Pusher(object):
                 hits = sorted((x for x in _rows_of(self.call("find_param", it["item_id"], "GET", "/param/search", None, {"name": it["target_name"], "name_Mod": "eq", "fields": PARAM_FIELDS}))
                                if str(x.get("name") or "").casefold() == it["target_name"].casefold() and x.get("ID")), key=lambda x: str(x["ID"]))
                 if len(hits) > 1:
-                    self.fail(it, "create", "More than one field in Workfront is named %s, so none can be chosen. Remove or rename the extras." % it["target_name"])
+                    self.fail(it, "create", "More than one field in Workfront is named %s, so none can be chosen. Remove or rename the extras." % nr.ref(it["target_name"]))
                     continue
                 if hits:
                     h = hits[0]
                     have = (str(h.get("dataType") or ""), str(h.get("displayType") or ""))
                     want = (it["data_type"], it["display_type"])
                     if (have[0] and have[0] != want[0]) or (have[1] and have[1] != want[1]):
-                        self.fail(it, "create", "A field named %s already exists with the dataType %s and displayType %s; this formula needs %s and %s. It was not changed." % (it["target_name"], have[0] or "?", have[1] or "?", want[0], want[1]))
+                        self.fail(it, "create", "A field named %s already exists with the dataType %s and displayType %s; this formula needs %s and %s. It was not changed." % (nr.ref(it["target_name"]), have[0] or "?", have[1] or "?", want[0], want[1]))
                         continue
                     pid = str(h["ID"])
                     self.counts["reused"] += 1
@@ -169,7 +170,7 @@ class _Pusher(object):
                     d = (_rows_of(self.call("create_param", it["item_id"], "POST", "/param", body, {"fields": "ID,lastUpdateDate"})) or [{}])[0]
                     pid = str(d.get("ID") or "")
                     if not pid:
-                        self.fail(it, "create", "Workfront answered the create but its reply holds no ID. Check Workfront for a field named %s." % it["target_name"])
+                        self.fail(it, "create", "Workfront answered the create but its reply holds no ID. Check Workfront for a field named %s." % nr.ref(it["target_name"]))
                         continue
                     self.counts["created"] += 1
                 self.place(it, pid)
@@ -217,7 +218,7 @@ class _Pusher(object):
         for it in todo:
             pid = pids[it["item_id"]]
             if pid not in assoc:
-                self.fail(it, "attach", "The field %s is not on the form after the update, so its expression cannot be written." % it["target_name"])
+                self.fail(it, "attach", "The field %s is not on the form after the update, so its expression cannot be written." % nr.ref(it["target_name"]))
                 continue
             self.conn.execute("UPDATE calc_formula_crosswalk SET ctgypa_id=?, updated_at=? WHERE environment=? AND category_id=? AND airtable_field_id=?", (assoc[pid], utc_now(), self.run["environment"], cat, it["field_id"]))
             self.conn.commit()

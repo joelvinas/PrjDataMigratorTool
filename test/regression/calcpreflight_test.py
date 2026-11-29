@@ -161,7 +161,7 @@ for node in ast.walk(ast.parse(open(os.path.join(ROOT, "src", "calcpreflight.py"
         imported |= {a.name.split(".")[0] for a in node.names}
     elif isinstance(node, ast.ImportFrom):
         imported.add((node.module or "").split(".")[0])
-check("the preflight imports no HTTP, network or random module", imported <= {"hashlib", "json", "re", "datetime", "calclex", "calcxlate", "loadconfig"}, imported)
+check("the preflight imports no HTTP, network or random module", imported <= {"hashlib", "json", "re", "datetime", "calclex", "calcxlate", "loadconfig", "namedrefs"}, imported)
 
 conn.close()
 shutil.rmtree(tmp, ignore_errors=True)

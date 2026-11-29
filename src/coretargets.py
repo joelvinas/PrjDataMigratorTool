@@ -15,6 +15,8 @@ Rules kept here:
   * Only tables that are in scope and land in Planning plus Core can be decided here.
   * Codes, IDs, names and reasons only: no record value.
 """
+import namedrefs as nr
+
 OBJECT_CODE = {"project": "PROJ", "request": "OPTASK", "task": "TASK"}
 PARENT_CODES = {"project": ("PRGM", "PORT"), "request": ("PROJ",), "task": ("PROJ", "TASK")}
 PARENT_OPTIONAL = {"project": True, "request": False, "task": False}
@@ -180,7 +182,7 @@ def target_of(conn, base_id, table_id):
     for r in rows(conn, base_id):
         if r["table_id"] == table_id:
             if not r["ready"]:
-                raise TargetError("%s: %s Decide it on the Stage 4 page first." % (r["table_name"], r["problem"]), 409)
+                raise TargetError("%s: %s Decide it on the Stage 4 page first." % (nr.ref(r["table_name"], r["table_id"]), r["problem"]), 409)
             return {"object_type": r["core_object_type"], "object_code": r["object_code"], "parent_code": r["parent_obj_code"], "parent_id": r["parent_obj_id"]}
     raise TargetError("That table is not an in-scope Planning plus Core table of this base.", 404)
 
