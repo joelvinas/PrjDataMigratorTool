@@ -13,6 +13,7 @@ import html as _html
 
 import fielddesc as fd
 import fieldnames as fn
+import namedrefs as nr
 
 EXTRA_CSS = """
 .tag.v-pass{background:#d9f0e2}
@@ -73,6 +74,11 @@ def small(text):
     return Raw('<span class="small">%s</span>' % h(text)) if text else ""
 
 
+def small_rich(text):
+    """A sentence in small print with its names in bold and their IDs folded away (namedrefs)."""
+    return Raw('<span class="small">%s</span>' % nr.html(text)) if text else ""
+
+
 def box(text, cls=""):
     return '<div class="box%s">%s</div>' % (" " + cls if cls else "", cell(text))
 
@@ -120,7 +126,7 @@ def build_html(rv, events, css, base_label, generated):
     P = []
     add = P.append
     add('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-        "<title>Field name review - %s</title><style>%s</style></head><body><main>" % (h(base_label), css))
+        "<title>Field name review - %s</title><style>%s%s</style></head><body><main>" % (h(base_label), css, nr.CSS))
     add("<h1>Field and table name review</h1>")
     add('<p class="meta">%s &middot; generated %s UTC &middot; names, counts and decisions only (no record values)</p>' % (h(base_label), h(generated)))
     toc = ["About this report", "Summary", "Settings in force", "Table names"]
@@ -220,7 +226,7 @@ def build_html(rv, events, css, base_label, generated):
                               tag("approved name no longer passes", "stale") if r["stale"] else "")
                 rows.append(([f["table_name"], lines(f["original"], small(f["field_id"])), data_cell(f["presence"]),
                               r["candidate"] if r["source"] == "manual" else small("(Airtable name)"), final,
-                              lines(verdict_tag(r["verdict"]), small(rule_names(r["rules"])), *[small(x) for x in r["reasons"]]),
+                              lines(verdict_tag(r["verdict"]), small(rule_names(r["rules"])), *[small_rich(x) for x in r["reasons"]]),
                               tag(STATUS_TEXT[r["status"]], "st-" + r["status"] if r["status"] != "unreviewed" else "")],
                              "" if r["verdict"] == fn.PASS else ("auto" if r["verdict"] == fn.AUTO_FIXABLE else "human")))
             add(table(["Table", "Field", "Data", "Your name", "Approved / proposed", "Check", "Status"], rows))
@@ -235,7 +241,7 @@ def build_html(rv, events, css, base_label, generated):
             tname = {t["table_id"]: t["old"] for t in rv["tables"]}
             byid = {f["field_id"]: f for f in fields}
             for c in rv["clusters"]:
-                add("<h3>%s in %s: %d fields share the name &ldquo;%s&rdquo;</h3>" % (h(TARGET_TITLES[c["target"]]), h(tname.get(c["table_id"], c["table_id"])), len(c["members"]), h(c["members"][0]["final"])))
+                add("<h3>%s in %s: %d fields share the name %s</h3>" % (h(TARGET_TITLES[c["target"]]), nr.html(nr.ref(tname.get(c["table_id"], c["table_id"]), c["table_id"])), len(c["members"]), nr.html(nr.ref(c["members"][0]["final"]))))
                 add(table(["Field", "Your name", "Repaired name", "Data", "Can be abandoned"], [
                     [lines(m["original"], small(m["field_id"])), m["candidate"] if byid[m["field_id"]]["targets"][c["target"]]["source"] == "manual" else small("(Airtable name)"), m["final"],
                      data_cell(m["presence"]), "Yes" if m["presence"]["can_abandon"] else (m["presence"]["abandon_blocked_because"] or "No")] for m in c["members"]]))

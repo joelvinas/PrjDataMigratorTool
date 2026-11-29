@@ -24,6 +24,7 @@ import re
 import unicodedata
 
 import emojitext
+import namedrefs as nr
 from collections import OrderedDict, defaultdict, namedtuple
 
 PASS, AUTO_FIXABLE, NEEDS_HUMAN = "PASS", "AUTO_FIXABLE", "NEEDS_HUMAN"
@@ -374,7 +375,7 @@ def swap_table_refs(name, field, fields_by_id, tmap, base_tables):
         if old != new and _whole(old).search(name):
             # 'swapped' = the new table name is approved (safe to treat as AUTO_FIXABLE); 'swapped_unapproved' = it is still only a proposal
             return (_whole(old).sub(lambda m: new, name), "swapped" if tmap[tid]["approved"] else "swapped_unapproved",
-                    "table %s: %s -> %s" % (tid, old, new))
+                    "table %s -> %s" % (nr.ref(old, tid), nr.ref(new)))
         return name, "none", ""
     if tid:
         return name, "none", ""
@@ -541,7 +542,7 @@ def run(fields, tables, settings=None, manual=None, approved_tables=None, abando
                 r = m["targets"][t]
                 r["verdict"], r["suggested"] = NEEDS_HUMAN, None
                 r["rules"] = sorted(set(r["rules"]) | {"DUPLICATE"})
-                r["reasons"].append("Duplicate name within the table (%d fields share '%s'); see group %s" % (len(members), r["final"], cid))
+                r["reasons"].append("Duplicate name within the table (%d fields share %s); see group %s" % (len(members), nr.ref(r["final"]), cid))
     return {"settings": settings.as_dict(), "tables": tmap, "gate": g, "fields": results, "clusters": clusters, "summary": summarize(results)}
 
 

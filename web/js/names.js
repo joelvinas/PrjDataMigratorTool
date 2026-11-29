@@ -259,7 +259,7 @@ function scopeCell(t, locked) {
 function scopeOutRow(t) {
   const input = el("input", { type: "text", class: "wide", maxlength: "500", placeholder: "Why is this table out of scope? (required)", "aria-label": "Reason" });
   setTimeout(() => input.focus(), 0);
-  return el("tr", { class: "reason" }, el("td", { colspan: "8" }, el("div", { class: "row" }, el("b", { text: "Take " + t.old + " out of scope" }), input,
+  return el("tr", { class: "reason" }, el("td", { colspan: "8" }, el("div", { class: "row" }, el("b", {}, "Take ", refEl(t.old, t.table_id), " out of scope"), input,
     btn("Confirm", () => decide("/api/names/tables/scope", { items: [{ table_id: t.table_id, decision: "out", reason: input.value }] }, "tablesMessage", "Table taken out of scope."), {}),
     btn("Cancel", () => { N.open = null; render(); }))));
 }
@@ -356,7 +356,7 @@ function fieldRow(f, target, locked) {
     t.differs_from_rubric ? el("div", { class: "hint", text: "rules alone would give: " + t.rubric_name }) : null));
   tr.appendChild(el("td", { text: t.proposed || (t.verdict === "PASS" ? "-" : "") }));
   tr.appendChild(el("td", {}, verdictTag(t.verdict), t.rules.length ? el("div", { class: "hint", text: ruleText(t.rules) }) : null,
-    ...(t.reasons || []).map((x) => el("div", { class: "hint", text: x }))));
+    ...(t.reasons || []).map((x) => el("div", { class: "hint" }, richText(x)))));
   tr.appendChild(el("td", {}, tag(STATUS_TEXT[t.status], t.status === "approved" ? "done" : t.status === "needs_human" ? "stale" : ""),
     t.approved_name ? el("div", { class: "hint", text: t.approved_name }) : null, t.stale ? tag("approved name no longer passes", "fail") : null));
   tr.appendChild(decisionCell(f, target, locked));
@@ -411,7 +411,7 @@ function renderFields() {
     } else if (f.consolidated) {
       const cn = f.consolidated;
       body.appendChild(el("tr", { class: "muted" }, el("td", { text: f.table_name }), el("td", {}, el("div", { text: f.original }), el("div", { class: "hint", text: f.field_id })), presenceCell(f),
-        el("td", { colspan: "4", class: "hint", text: "Consolidated into \u201c" + cn.survivor_name + "\u201d by " + (cn.by || "?") + " on " + (cn.at || "?") + ": " + (cn.reason || "") }),
+        el("td", { colspan: "4", class: "hint" }, "Consolidated into ", refEl(cn.survivor_name, cn.survivor_id), " by " + (cn.by || "?") + " on " + (cn.at || "?") + ": " + (cn.reason || "")),
         el("td", {}, btn("Dissolve group", () => { N.open = { kind: "dissolve", group_id: cn.group_id }; render(); }, { disabled: locked }))));
     } else body.appendChild(fieldRow(f, N.target, locked));
     if (N.open && N.open.field_id === f.field_id) body.appendChild(reasonRow(f, 8));
@@ -627,7 +627,7 @@ async function doImport() {
     out.appendChild(el("div", { class: "note warn" }, el("b", { text: r.problem_count + " problem(s) to look at: " + Object.entries(kinds).map(([k, n]) => k.toLowerCase().replace(/_/g, " ") + " " + n).join(", ") }),
       el("div", { style: "overflow-x:auto" }, el("table", { class: "grid" },
         el("thead", {}, el("tr", {}, ["Level", "Problem", "Field ID", "Detail"].map((h) => el("th", { text: h })))),
-        el("tbody", {}, shown.map((p) => el("tr", {}, el("td", { text: p.severity }), el("td", { text: p.kind.toLowerCase().replace(/_/g, " ") }), el("td", { text: p.field_id }), el("td", { text: p.detail }))))))));
+        el("tbody", {}, shown.map((p) => el("tr", {}, el("td", { text: p.severity }), el("td", { text: p.kind.toLowerCase().replace(/_/g, " ") }), el("td", { text: p.field_id }), el("td", {}, richText(p.detail)))))))));
   }
 }
 
@@ -659,7 +659,7 @@ startPage("names", { onReadyChange, afterConnect }, () => {
   });
   $("btnImport").addEventListener("click", guarded(doImport));
   const bulk = (path, body, msg, ok) => () => decide(path, body, msg, ok);
-  const tablesOk = (r) => r.approved + " table name(s) approved" + (r.skipped && r.skipped.length ? "; " + r.skipped.length + " skipped (" + r.skipped.map((s) => s.name + ": " + s.reason).join("; ") + ")" : ".");
+  const tablesOk = (r) => r.approved + " table name(s) approved" + (r.skipped && r.skipped.length ? "; " + r.skipped.length + " skipped (" + r.skipped.map((s) => refText(s.name, s.table_id) + ": " + s.reason).join("; ") + ")" : ".");
   $("btnApproveUnchanged").addEventListener("click", bulk("/api/names/tables/approve", { mode: "unchanged" }, "tablesMessage", tablesOk));
   $("btnApproveAutoTables").addEventListener("click", bulk("/api/names/tables/approve", { mode: "auto" }, "tablesMessage", tablesOk));
   const fieldsOk = (r) => r.approved + " name(s) approved.";
