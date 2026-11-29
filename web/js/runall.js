@@ -94,6 +94,18 @@ async function prove() {
   applyState();
 }
 
+/* ---------- fields out of scope by proxy (one row per field and origin decision) ---------- */
+function fillOutOfScope(id, rows) {
+  const tb = $(id).querySelector("tbody");
+  clear(tb);
+  (rows || []).forEach((x) => {
+    const rel = x.chain.concat([x.link_target_table_name || "?"]).join(" -> ");
+    (x.origins.length ? x.origins : [{ table_name: x.link_target_table_name || "?", decided_by: "", decided_at: "", reason: "" }]).forEach((o) =>
+      tb.appendChild(el("tr", { class: "out-hold" }, [td(x.table_name), td(x.field_name), td(x.kind), td(rel), td(o.table_name), td(o.decided_by), td(o.decided_at), td(o.reason)])));
+  });
+  if (!tb.children.length) tb.appendChild(el("tr", {}, [el("td", { colspan: "8", text: "None." })]));
+}
+
 /* ---------- Plan ---------- */
 async function plan() {
   const d = await api("GET", "/api/runall/plan?" + q() + ($("ignoreMem").checked ? "&ignore_memory=1" : ""));
@@ -109,6 +121,7 @@ async function plan() {
   const kb = $("knownGrid").querySelector("tbody");
   clear(kb);
   d.known_good.sequence.forEach((x) => kb.appendChild(el("tr", {}, [td(x.round, "num"), td(x.phase), td(x.table_name), td(ACTION_NAME[x.action] || x.action), td(x.run_id)])));
+  fillOutOfScope("planOutGrid", d.out_of_scope);
   $("alwaysSkipped").textContent = d.known_good.always_skipped.length ? "Never finished on this Workspace: " + d.known_good.always_skipped.map((x) => x.table_name + " (" + (ACTION_NAME[x.action] || x.action) + ")").join(", ") + "." : "";
 }
 
@@ -241,6 +254,7 @@ function renderResult(r, file) {
   const hb = $("heldGrid").querySelector("tbody");
   clear(hb);
   r.held_back.forEach((h) => hb.appendChild(el("tr", {}, [td(h.table_name), td(h.field_name), td(h.kind), td(h.through), td(h.target_table_name)])));
+  fillOutOfScope("outGrid", r.out_of_scope);
   const st = $("stepGrid").querySelector("tbody");
   clear(st);
   r.steps.forEach((s) => st.appendChild(el("tr", { class: CLASS_ROW[s.outcome_class] || null }, [td(s.round, "num"), td(s.phase), td(s.table_name), td(ACTION_NAME[s.action] || s.action),

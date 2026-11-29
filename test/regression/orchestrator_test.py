@@ -1,6 +1,6 @@
 """Tests for Run everything (src/orchestrator.py) against a FAKE Planning, with fabricated names and values (orchfake.py). No network.
 Covers: a base with a cycle, a self-link and a hub converges in any starting order; a transient refusal is retried in the next round; the round cap; a round with no progress ends the
-run; every outcome class from its trigger (409 by context, 5xx, 400, an undecided pair, an out-of-scope link, a record type full of reference fields); failure memory (skip on the same
+run; every outcome class from its trigger (409 by context, 5xx, 400, an undecided pair, a record type full of reference fields; a link to an out-of-scope table is out of scope by proxy, not a failure); failure memory (skip on the same
 inputs, run again when a component changes or a person asks, with what changed named; transient and waiting never skipped; Ignore failure memory); the run without migration 031;
 production refused, dev and uat run; Cancel then Resume repeats no finished step; the stale rule; Plan sends nothing and writes nothing; no delete of records or record types and no
 direction decided; no record value, token or header anywhere in the log or the result."""
@@ -109,7 +109,9 @@ cls = tclass(h1)
 check("the run stops when a round makes no progress, within the cap", h1["status"] == "stopped_no_progress" and h1["rounds_run"] <= oc.ROUND_CAP, (h1["status"], h1["rounds_run"]))
 check("a field Planning refuses (400) makes the table step data", step(h1, "Beta", "run_table")[0]["outcome_class"] == "data" and cls["Beta"] == "data" and "INVALID_FIELD_VALUE" in step(h1, "Beta", "run_table")[0]["error_codes"])
 check("an undecided pair is needs_decision, on both sides", step(h1, "Delta", "run_links")[0]["outcome_class"] == "needs_decision" and step(h1, "Hub", "run_links")[0]["outcome_class"] == "needs_decision")
-check("a link to an out-of-scope table is structural", step(h1, "Gamma", "run_links")[0]["outcome_class"] == "structural" and "out of scope" in step(h1, "Gamma", "run_links")[0]["detail"])
+check("a link to an out-of-scope table is out of scope by proxy, not a failure: Gamma's links finish without it", step(h1, "Gamma", "run_links")[0]["outcome_class"] == "done" and cls["Gamma"] == "done"
+      and [(x["table_name"], x["field_name"], x["origins"][0]["decided_by"], x["origins"][0]["reason"]) for x in h1["out_of_scope"]] == [("Gamma", "Gamma Outside", "T", "test: out of scope")],
+      (step(h1, "Gamma", "run_links"), h1["out_of_scope"]))
 check("the 31st reference field (30 already there) is structural, listed beside the undecided pair", "already has 30 reference fields" in step(h1, "Delta", "run_links")[0]["detail"]
       and any(c["class"] == "structural" for c in step(h1, "Delta", "run_links")[0]["causes"]))
 check("a link to a record in no saved file waits, it does not fail: the record with one link set and one waiting is partial", cls["Zeta"] == "partial"
@@ -124,18 +126,18 @@ check("no record's links were sent twice in the run", sent and max(sent.values()
 check("rounds that only repeat work are not progress: each round's progress names what grew in the database", h1["timings"][-1]["phase"] is None and all(
       (t["progress"] == bool(t["grew"] or t["newly_done"])) for t in h1["timings"] if t["phase"] is None) and h1["rounds_run"] <= 2, [t for t in h1["timings"] if t["phase"] is None])
 fixes = {t["table_name"]: t["fix"] for t in h1["tables"]}
-check("each table not done carries the one thing that unblocks it", "Link directions" in fixes["Delta"] and "into scope" in fixes["Gamma"] and "abandon the field" in fixes["Beta"] and "Load the target table" in fixes["Zeta"], fixes)
+check("each table not done carries the one thing that unblocks it", "Link directions" in fixes["Delta"] and fixes["Gamma"] is None and "abandon the field" in fixes["Beta"] and "Load the target table" in fixes["Zeta"], fixes)
 check("no link direction was decided or changed by the run", q(hard_db, "select count(*) from link_direction_events")[0][0] == before_events and q(hard_db, "select * from field_relationships order by airtable_field_id") == before_rel)
 
 # ---- 5. failure memory
 h2 = run(hard_db, hard_ex, hfk)
 sk = {(s["table_name"], s["action"]): s for s in h2["steps"] if s["outcome_class"] == "skipped"}
 check("a second Go skips the needs_decision, data and structural steps with the same inputs, naming the failed run",
-      set(sk) == {("Beta", "run_table"), ("Delta", "run_links"), ("Gamma", "run_links"), ("Hub", "run_links")} and all(s["skipped_because_run_id"] == h1["run_id"] for s in sk.values())
+      set(sk) == {("Beta", "run_table"), ("Delta", "run_links"), ("Hub", "run_links")} and all(s["skipped_because_run_id"] == h1["run_id"] for s in sk.values())
       and all("same inputs as the failed run " + h1["run_id"] in s["detail"] for s in sk.values()), sorted(sk))
 check("a waiting or partial step is never skipped by failure memory: the next Go tries it once", [s["outcome_class"] for s in step(h2, "Zeta", "run_links")][:1] in (["waiting"], ["partial"])
       and len(step(h2, "Zeta", "run_links")) == 1, [s["outcome_class"] for s in step(h2, "Zeta", "run_links")])
-check("the skipped steps are counted in the run's end event", q(hard_db, "select steps_skipped from orchestrator_events where run_id=? and event='run_ended'", (h2["run_id"],))[0][0] == 4)
+check("the skipped steps are counted in the run's end event", q(hard_db, "select steps_skipped from orchestrator_events where run_id=? and event='run_ended'", (h2["run_id"],))[0][0] == 3)
 c = sqlite3.connect(hard_db); c.row_factory = sqlite3.Row
 ld.decide(c, "T", "fDelHub", "many_to_one", None, "test: decided"); c.commit(); c.close()
 h3 = run(hard_db, hard_ex, hfk)
@@ -178,7 +180,11 @@ import orchestrator_report as orp
 html = orp.report_html(h1, "")
 check("the report has the summary, tables not done, timing, skipped steps, the step log and the held-back fields",
       all(x in html for x in ("<h2>Summary</h2>", "<h2>Tables not done</h2>", "<h2>Timing by round and phase</h2>", "<h2>Skipped steps</h2>", "The step log of this run", "Fields a person creates in Planning")))
-check("needs decision comes first, then structural, then data, then partial", html.index("Needs a decision (") < html.index("Structural (repeating") < html.index("Data (Planning refused") < html.index("Partial (some done"))
+check("needs decision comes first, then data, then partial", html.index("Needs a decision (") < html.index("Data (Planning refused") < html.index("Partial (some done"))
+html3 = orp.report_html(h3, "")
+check("structural comes after needs decision and before data (Delta, its record type full of reference fields)", html3.index("Structural (repeating") < html3.index("Data (Planning refused")
+      and ("Needs a decision (" not in html3 or html3.index("Needs a decision (") < html3.index("Structural (repeating")))
+check("the report lists the field out of scope by proxy with its origin decision", "<h2>Fields out of scope by proxy</h2>" in html and "Gamma Outside" in html and "test: out of scope" in html)
 check("every grid sits in a scrolling window that takes keyboard focus, and the step log is collapsed with no script",
       html.count('class="tablewin"') == html.count('class="tablewin" tabindex="0" role="region"') >= 5 and "<details class=\"sec\">" in html and "<script" not in html.lower())
 check("the report names what unblocks each table and holds no record value or token", "Link directions page" in html and of.SECRET not in html and of.TOKEN not in html)
@@ -262,7 +268,7 @@ fk = of.Fake(); fk.refuse_names.add("Bad Field")
 n1 = run(dbp, ex, fk)
 n2 = run(dbp, ex, fk)
 check("without the log tables the run works and says its log is kept for this run only", n1["persistent"] is False and "migration 031" in n1["memory_note"] and n1["status"] == "stopped_no_progress")
-check("and the next run has no failure memory: nothing is skipped", not [s for s in n2["steps"] if s["outcome_class"] == "skipped"] and step(n2, "Gamma", "run_links"))
+check("and the next run has no failure memory: nothing is skipped", not [s for s in n2["steps"] if s["outcome_class"] == "skipped"] and step(n2, "Delta", "run_links"))
 check("no table was created in the database", not q(dbp, "select name from sqlite_master where name like 'orchestrator%'"))
 
 # ---- 12. the round cap: a step that keeps making progress and keeps failing (a stub run_table)

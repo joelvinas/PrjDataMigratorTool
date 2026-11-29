@@ -78,8 +78,8 @@ async function loadFormulas() {
   const c = d.counts;
   card.hidden = c.total === 0;
   if (!c.total) return;
-  setMsg("formulaMsg", fmt(c.total) + " calculated field(s): " + fmt(c.ready) + " can be built now, " + fmt(c.held_back || 0) + " held back (they read a link), " + fmt(c.waiting) + " wait for another table, " + fmt(c.blocked) + " cannot be built as formulas, "
-    + fmt(c.created) + " already built, " + fmt(c.stored_as_text) + " already stored as text.", c.waiting || c.blocked || c.held_back ? "warn" : "ok");
+  setMsg("formulaMsg", fmt(c.total) + " calculated field(s): " + fmt(c.ready) + " can be built now, " + fmt(c.held_back || 0) + " held back (they read a link), " + fmt(c.out_of_scope || 0) + " out of scope by proxy (they rely on a table set out of scope), " + fmt(c.waiting) + " wait for another table, " + fmt(c.blocked) + " cannot be built as formulas, "
+    + fmt(c.created) + " already built, " + fmt(c.stored_as_text) + " already stored as text.", c.waiting || c.blocked || c.held_back || c.out_of_scope ? "warn" : "ok");
   const adv = $("formulaAdvice");
   clear(adv);
   (d.advice || []).forEach((t) => adv.appendChild(el("div", { class: "hint", text: t })));

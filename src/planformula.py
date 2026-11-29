@@ -225,6 +225,7 @@ class Catalog(object):
             self._names.setdefault((d["table_id"], d["field_name"]), []).append(fid)
             self._trimmed.setdefault((d["table_id"], str(d["field_name"]).strip()), []).append(fid)
         self._plans = {}
+        self.out_of_scope = {}                            # {field ID: info} of the fields that are out of scope by proxy; emergency.formula_catalog fills it (scopecascade.py)
 
     # ---- what a field becomes
     def type_of(self, fid):
@@ -325,6 +326,8 @@ class Catalog(object):
     def status(self, fid, present, stack=()):
         """('created'|'blocked'|'waiting'|'ready', reasons, waits). `present` = {Airtable field ID or tbl:<table> node: name} of what Planning already holds."""
         d = self.f[fid]
+        if fid in self.out_of_scope:
+            return "out_of_scope", [self.out_of_scope[fid]["reason"]], []
         if d["field_id"] in present:
             return ("pre" if str(present[fid]).startswith("PRE-") else "created"), [], []
         p = self.plan(fid)
@@ -336,6 +339,8 @@ class Catalog(object):
             return "blocked", ["it is part of a loop of formulas"], []
         for g in p["formulas"]:
             st, why, w = self.status(g, present, stack + (fid,))
+            if st == "out_of_scope":
+                return "out_of_scope", ["it reads the formula %s, which is out of scope by proxy" % self.f[g]["field_name"]], []
             if st == "held":
                 return "held", ["it reads the formula %s, which is held back" % self.f[g]["field_name"]], []
             if st == "blocked":
@@ -390,11 +395,11 @@ class Catalog(object):
         waiting_on: [{table_id, table_name, loaded, formulas: n, fields: [names]}], order: [{table_id, table_name, creates, unlocks, formulas: [names]}], advice: [plain sentences]}.
         `order` is the suggested sequence of runs for the base (a table may appear twice) cut after the last run that builds a formula of this table."""
         mine = self.formulas(table_id)
-        counts = {"total": len(mine), "created": 0, "stored_as_text": 0, "ready": 0, "waiting": 0, "blocked": 0, "held_back": 0}
+        counts = {"total": len(mine), "created": 0, "stored_as_text": 0, "ready": 0, "waiting": 0, "blocked": 0, "held_back": 0, "out_of_scope": 0}
         blocked, waits_by_table = [], {}
         for fid in mine:
             st, why, waits = self.status(fid, present)
-            key = {"created": "created", "pre": "stored_as_text", "ready": "ready", "waiting": "waiting", "blocked": "blocked", "held": "held_back"}[st]
+            key = {"created": "created", "pre": "stored_as_text", "ready": "ready", "waiting": "waiting", "blocked": "blocked", "held": "held_back", "out_of_scope": "out_of_scope"}[st]
             counts[key] += 1
             if st == "blocked":
                 blocked.append({"field_id": fid, "name": self.f[fid]["field_name"], "reasons": why})
@@ -419,6 +424,9 @@ class Catalog(object):
                 advice.append("No order of runs builds them: what they wait for is itself blocked.")
         if counts["held_back"]:
             advice.append("%d calculated field(s) read a link or a field that comes through a link, so they are held back: not created, not stored as text. Set the links, then rebuild them in Planning by hand." % counts["held_back"])
+        if counts["out_of_scope"]:
+            origin = sorted({o["table_name"] for fid in mine if fid in self.out_of_scope for o in self.out_of_scope[fid]["origins"]}, key=str.lower)
+            advice.append("%d calculated field(s) are out of scope by proxy: they rely on %s, which a person set out of scope. They are not created." % (counts["out_of_scope"], ", ".join(origin)))
         if counts["blocked"]:
             advice.append("%d calculated field(s) cannot be built as formulas (the reasons are listed); each is loaded as a PRE- text field instead." % counts["blocked"])
         if counts["ready"] and not counts["waiting"]:
