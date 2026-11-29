@@ -179,7 +179,7 @@ RVS = {"tables": [ltbl("tAc", "in"), ltbl("tBr", "out"), ltbl("tPj", "in"), ltbl
 FACTS = {"fAB": {"linked_table_id": "tBr", "single": True}, "fPQ": {"linked_table_id": "tQu", "single": False}}
 PI = {i["temp_id"]: i for i in lp.build_plan(RVS, {}, link_state=sO, field_facts=FACTS)["items"]}
 check("in the load plan, a link to a table set out of scope is on hold, called out as out of scope, not blocked for a direction, and not in the second pass",
-      PI["P-F-fAB"]["status"] == "hold" and PI["P-F-fAB"]["reasons"][0] == lp.OUT_LINK % "Branches" and lp.LINK_UNDECIDED not in PI["P-F-fAB"]["reasons"] and not PI["P-F-fAB"].get("requires"), PI["P-F-fAB"])
+      PI["P-F-fAB"]["status"] == "hold" and PI["P-F-fAB"]["reasons"][0] == lp.OUT_LINK % "[Branches] (tBr)" and lp.LINK_UNDECIDED not in PI["P-F-fAB"]["reasons"] and not PI["P-F-fAB"].get("requires"), PI["P-F-fAB"])
 import tableload as tl
 ot, of = tl.scope_inputs(cO, "appLink")
 check("the plan's scope inputs come from the database: the out table with its decision, and the cascade's fields with their reason",
@@ -189,10 +189,10 @@ check("with those inputs the link's reason names who set the table out and why",
 import loader
 txt = loader.summary_text(lp.build_plan(RVS, {}, link_state=sO, field_facts=FACTS, out_tables=ot, out_fields=of), "appLink")
 check("the loader's plan summary lists each out-of-scope table with its decision and counts the fields out of scope by proxy",
-      "Tables out of scope (skipped): 1\n  Branches is out of scope (decided by JV on 2026-11-29 09:00:00: not migrated)\n" in txt and "Fields out of scope by proxy" in txt and ": 1\n" in txt, txt)
+      "Tables out of scope (skipped): 1\n  [Branches] (tBr) is out of scope (decided by JV on 2026-11-29 09:00:00: not migrated)\n" in txt and "Fields out of scope by proxy" in txt and ": 1\n" in txt, txt)
 po = srv._direction_payload(cO)["out_of_scope_links"]
 check("the Link directions page names each link that points at an out-of-scope table, with the decision; an undecided table gives none",
-      [(o["field_id"], o["linked_table_name"]) for o in po] == [("fAB", "Branches")] and po[0]["decision"] == "Branches is out of scope (decided by JV on 2026-11-29 09:00:00: not migrated)"
+      [(o["field_id"], o["linked_table_name"]) for o in po] == [("fAB", "Branches")] and po[0]["decision"] == "[Branches] (tBr) is out of scope (decided by JV on 2026-11-29 09:00:00: not migrated)"
       and srv._direction_payload(cU)["out_of_scope_links"] == [], po)
 check("an undecided pair between in-scope tables is still blocked in the load plan", PI["P-F-fPQ"]["status"] == "blocked" and lp.LINK_UNDECIDED in PI["P-F-fPQ"]["reasons"], PI["P-F-fPQ"])
 

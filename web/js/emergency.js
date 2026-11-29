@@ -33,7 +33,7 @@ function renderOrder(tables) {
   const tb = $("orderGrid").querySelector("tbody");
   clear(tb);
   tables.forEach((t) => tb.appendChild(el("tr", { class: t.state === "done" ? "out-ok" : t.state === "again" ? "out-hold" : null }, [td(t.position, "num"), td(t.airtable_name + " (" + t.table_id + ")"), td(STATE_NAME[t.state] || t.state),
-    td(t.load_order === null || t.load_order === undefined ? "" : t.load_order, "num"), td((t.waits_on || []).join(", ")), td((t.state_reasons || []).join("; "))])));
+    td(t.load_order === null || t.load_order === undefined ? "" : t.load_order, "num"), td((t.waits_on || []).join(", ")), richTd((t.state_reasons || []).join("; "))])));
 }
 
 /* the Table picker: green = done, yellow = another pass needed, in the order to take the tables in (the server works it out; see emergency_links.table_states and visit_order) */
@@ -82,11 +82,11 @@ async function loadFormulas() {
     + fmt(c.created) + " already built, " + fmt(c.stored_as_text) + " already stored as text.", c.waiting || c.blocked || c.held_back || c.out_of_scope ? "warn" : "ok");
   const adv = $("formulaAdvice");
   clear(adv);
-  (d.advice || []).forEach((t) => adv.appendChild(el("div", { class: "hint", text: t })));
+  (d.advice || []).forEach((t) => adv.appendChild(el("div", { class: "hint" }, richText(t))));
   const fill = (id, rows, cells) => { const tb = $(id).querySelector("tbody"); clear(tb); rows.forEach((r, i) => tb.appendChild(el("tr", null, cells(r, i)))); $(id.replace("Grid", "Win")).hidden = rows.length === 0; };
   fill("formulaWaitGrid", d.waiting_on || [], (w) => [td(w.table_name + " (" + w.table_id + ")"), td(w.formulas, "num"), td(w.loaded ? "yes" : "no"), td((w.fields || []).join(", "))]);
   fill("formulaOrderGrid", d.order || [], (o, i) => [td(i + 1, "num"), td(o.table_name + " (" + o.table_id + ")"), td(o.creates, "num"), td(o.unlocks, "num")]);
-  fill("formulaBlockGrid", d.blocked || [], (b) => [td(b.name + " (" + b.field_id + ")"), td((b.reasons || []).join("; "))]);
+  fill("formulaBlockGrid", d.blocked || [], (b) => [td(b.name + " (" + b.field_id + ")"), richTd((b.reasons || []).join("; "))]);
 }
 
 /* ---------- the links card: what a second visit to this table would do (nothing is sent) ---------- */
@@ -103,7 +103,7 @@ async function loadLinks() {
     : "This table is not in Planning yet (" + stageLabel() + " Workspace). Run it with Go first.", d.needs_visit ? "warn" : "ok");
   const adv = $("linksAdvice");
   clear(adv);
-  (d.advice || []).forEach((t) => adv.appendChild(el("div", { class: "hint", text: t })));
+  (d.advice || []).forEach((t) => adv.appendChild(el("div", { class: "hint" }, richText(t))));
   const fill = (id, rows, cells) => { const tb = $(id).querySelector("tbody"); clear(tb); rows.forEach((r) => tb.appendChild(el("tr", null, cells(r)))); $(id.replace("Grid", "Win")).hidden = rows.length === 0; };
   fill("linksFieldGrid", d.link_fields || [], (f) => [td(f.field_name + " (" + f.field_id + ")"), td(f.target_table_name + " (" + f.target_table_id + ")"), td(f.target_in_planning ? "yes" : "no"), td(f.reference_field_exists ? "created" : "not yet"), td(f.direction)]);
   fill("linksHeldGrid", d.held_back || [], (h) => [td(h.field_name + " (" + h.field_id + ")"), td(h.kind), td(h.link_field_name && h.target_table_name ? h.link_field_name + " -> " + h.target_table_name : (h.reads || []).join(", "))]);
@@ -120,7 +120,7 @@ function renderLinksResult(j) {
   if (!r) { setMsg("linksResultMsg", j.error || "The links run did not finish.", "err"); return; }
   const c = r.counts;
   const head = (j.status === "cancelled" ? "Stopped before it finished. " : "") + (r.dry_run ? "Check only, nothing was sent. " : "");
-  setMsg("linksResultMsg", head + "Table " + r.table_name + ": " + fmt(c.links_set) + " link(s) " + (r.dry_run ? "would be set" : "set") + ", " + fmt(c.links_waiting) + " waiting, " + fmt(c.records_failed) + " record(s) failed.", c.records_failed || c.reference_failed || c.blocked ? "warn" : "ok");
+  setMsg("linksResultMsg", head + "Table " + refText(r.table_name, r.table_id) + ": " + fmt(c.links_set) + " link(s) " + (r.dry_run ? "would be set" : "set") + ", " + fmt(c.links_waiting) + " waiting, " + fmt(c.records_failed) + " record(s) failed.", c.records_failed || c.reference_failed || c.blocked ? "warn" : "ok");
   const body = $("linksCountGrid").querySelector("tbody");
   clear(body);
   LINK_COUNTS.forEach((p) => body.appendChild(el("tr", null, [td(p[0]), td(fmt(c[p[1]]), "num")])));
@@ -132,11 +132,12 @@ function renderLinksResult(j) {
   }
   const notes = $("linksNotes");
   clear(notes);
-  (r.notes || []).forEach((n) => notes.appendChild(el("div", { class: "banner warn", text: n })));
-  (r.reference_fields || []).filter((x) => x.status === "blocked" || x.status === "failed").forEach((x) => notes.appendChild(el("div", { class: "banner warn", text: x.field_name + ": " + x.reason })));
+  (r.notes || []).forEach((n) => notes.appendChild(el("div", { class: "banner warn" }, richText(n))));
+  (r.reference_fields || []).filter((x) => x.status === "blocked" || x.status === "failed").forEach((x) => notes.appendChild(el("div", { class: "banner warn" }, richText(refText(x.field_name, x.field_id) + ": " + x.reason))));
   const fill = (id, rows, cells) => { const tb = $(id).querySelector("tbody"); clear(tb); rows.forEach((x) => tb.appendChild(el("tr", null, cells(x)))); $(id.replace("Grid", "Win")).hidden = rows.length === 0; };
   fill("linksWaitGrid", r.waiting_by_table || [], (w) => [td(w.table_name + " (" + w.table_id + ")"), td(w.in_planning ? "yes" : "no"), td(w.records, "num"), td(w.links, "num")]);
-  fill("linksFailGrid", r.failures || [], (x) => [td(x.record_id), td(x.reason)]);
+  /* A refused update also names the link fields it carried (Planning refuses the record as a whole, so it cannot say which one was at fault). */
+  fill("linksFailGrid", r.failures || [], (x) => [td(x.record_id), richTd(x.reason + ((x.fields || []).length ? "; while setting " + x.fields.map((f) => refText(f.field_name, f.field_id)).join(", ") : ""))]);
 }
 
 function fileLink(name, label) { return el("a", { href: "/api/emergency/report?file=" + encodeURIComponent(name), text: label }); }
@@ -169,7 +170,7 @@ function renderResult(j) {
   const pr = r.prepare;
   if (pr) notes.appendChild(el("div", { class: "hint", text: "Preparatory step: AirtableRecordId " + (pr.primary ? "is the primary field" : "is NOT the primary field") + "; " + pr.deleted.length + " default field(s) deleted, " + (pr.renamed || []).length + " renamed, " + (pr.protected || []).length + " protected (left in place)"
     + (pr.deleted.length ? " (" + pr.deleted.map((x) => x.name).sort().join(", ") + ")" : "") + (pr.error ? ". " + pr.error : "") + "." }));
-  (r.notes || []).forEach((n) => notes.appendChild(el("div", { class: "banner warn", text: n })));
+  (r.notes || []).forEach((n) => notes.appendChild(el("div", { class: "banner warn" }, richText(n))));
   if (r.db_note) notes.appendChild(el("div", { class: "hint", text: r.db_note }));
   const rows = r.fields.slice().sort((a, b) => a.field_name.toLowerCase().localeCompare(b.field_name.toLowerCase()) || (a.field_id < b.field_id ? -1 : 1));
   const tb = $("fieldGrid").querySelector("tbody");
@@ -178,7 +179,7 @@ function renderResult(j) {
     const err = x.attempt1 === "refused" ? x.attempted_type + ": " + (x.attempt1_error || x.attempt1_error_code) : "";
     const err2 = x.attempt2 === "refused" ? x.attempt2_type + ": " + (x.attempt2_error || x.attempt2_error_code) : "";
     tb.appendChild(el("tr", { class: OUT_ROW[x.outcome] || null }, [td(x.field_name + " (" + x.field_id + ")"), td(x.airtable_type), td(x.sent_name), td(x.attempted_type), td(x.outcome), td(x.final_name), td(x.final_type),
-      td([x.reason, err, err2].filter(Boolean).join("; ")), td(x.max_length === null ? "" : x.max_length, "num", x.max_length === null ? -1 : x.max_length)]));
+      richTd([x.reason, err, err2].filter(Boolean).join("; ")), td(x.max_length === null ? "" : x.max_length, "num", x.max_length === null ? -1 : x.max_length)]));
   });
   $("fieldWin").hidden = rows.length === 0;
   applySort("fieldGrid");

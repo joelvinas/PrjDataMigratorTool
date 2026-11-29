@@ -25,6 +25,7 @@ import fielddesc as fd
 import planlimits as pl
 import scopecascade as sc
 import fieldnames as fn
+import namedrefs as nr
 
 SYSTEMS = ("planning", "core")
 KIND_RANK = {"record_type": 0, "form": 0, "field": 1, "option": 2}
@@ -259,9 +260,9 @@ def _out_reason(f, ff, out_fields, out_names):
     the schema facts) is still named, so a field that relies on an out-of-scope table is never shown as an ordinary hold."""
     info = out_fields.get(f["field_id"])
     if info:
-        return info.get("reason") or OUT_LINK % (info.get("link_target_table_name") or "?")
+        return info.get("reason") or OUT_LINK % nr.ref(info.get("link_target_table_name") or "?", info.get("link_target_table_id"))
     if f["data_type"] in LINK_TYPES and ff.get("linked_table_id") in out_names:
-        return OUT_LINK % out_names[ff["linked_table_id"]]
+        return OUT_LINK % nr.ref(out_names[ff["linked_table_id"]], ff["linked_table_id"])
     return None
 
 
@@ -273,7 +274,7 @@ def out_table_list(rv, out_tables=None):
         if t["scope"] != "out":
             continue
         o = dict(known.get(t["table_id"]) or {}, table_name=t["old"])
-        rows.append((t["old"].lower(), t["table_id"], sc.decision_text(o) if t["table_id"] in known else "%s is out of scope" % t["old"]))
+        rows.append((t["old"].lower(), t["table_id"], sc.decision_text(o) if t["table_id"] in known else "%s is out of scope" % nr.ref(t["old"], t["table_id"])))
     return [r[2] for r in sorted(rows)]
 
 

@@ -16,6 +16,7 @@ Facts and choices (owner, 23 November 2026), kept in one place so a confirmed ch
   * PROVISIONAL until tested in DEV: the function names marked in PROVISIONAL_FUNCTIONS, && for AND, the list of return types, and the date options of a DATE result.
 """
 import calcparse as cp
+import namedrefs as nr
 
 TRANSLATABLE, BLOCKED = "TRANSLATABLE", "BLOCKED"
 FUNCTIONS = {                      # Airtable function -> (Planning function, fewest arguments, most arguments or None for any number)
@@ -91,7 +92,7 @@ class _Emitter(object):
             self.missing.add(key)
             return "?"
         if any(c in name for c in "{}"):
-            return self.bad("the field name %s holds a brace, which cannot be written inside a reference" % name)
+            return self.bad("the field name %s holds a brace, which cannot be written inside a reference" % nr.ref(name))
         return "{" + name + "}"
 
     def flatten(self, node, op):
@@ -176,7 +177,7 @@ def translate(text, resolve):
     if em.unsupported:
         out.status, out.reason = BLOCKED, "; ".join(em.unsupported) + "."
     elif em.missing:
-        out.status, out.reason = BLOCKED, "A field this formula reads is not available in Planning: %s." % ", ".join(sorted(em.missing))
+        out.status, out.reason = BLOCKED, "A field this formula reads is not available in Planning: %s." % nr.refs((m, m if m.startswith("fld") else None) for m in sorted(em.missing))
     else:
         out.expression = written
     return out
@@ -287,11 +288,11 @@ class Catalog(object):
         d = self.f[fid]
         ids, names = reference_ids(d.get("formula_text"))
         refs = list(ids)
-        blocked, forms, needs, held = [], [], set(), []
+        blocked, forms, needs, held, held_refs = [], [], set(), [], []
         for n in names:
             got = self.id_by_name(d["table_id"], n)
             if got is None:
-                blocked.append("it reads {%s}, a name that is not one single field of this table" % n)
+                blocked.append("it reads %s, a name that is not one single field of this table" % nr.ref(n))
             elif got not in refs:
                 refs.append(got)
         tr = translate(d.get("formula_text"), lambda kind, key: "X")
@@ -306,10 +307,11 @@ class Catalog(object):
                 continue
             if rd["data_type"] in DERIVED or rd["data_type"] == "multipleRecordLinks":      # its value comes through a link: Git-R-Done holds the formula back (linkdeps.py)
                 held.append(rd["field_name"])
+                held_refs.append((rd["field_name"], r))
                 continue
             ok, why = self.usable(r)
             if not ok:
-                blocked.append("it reads %s, %s" % (rd["field_name"], why))
+                blocked.append("it reads %s, %s" % (nr.ref(rd["field_name"], r), why))
             elif rd["data_type"] == "formula":
                 forms.append(r)
             elif rd["data_type"] in DERIVED:
@@ -317,10 +319,10 @@ class Catalog(object):
                 if node is not None:
                     nd = self.f.get(node)
                     if nd is not None and not self.creatable(node)[0]:
-                        blocked.append("it reads %s, which comes from %s, %s" % (rd["field_name"], nd["field_name"], self.creatable(node)[1]))
+                        blocked.append("it reads %s, which comes from %s, %s" % (nr.ref(rd["field_name"], r), nr.ref(nd["field_name"], node), self.creatable(node)[1]))
                     elif self.table_of(node) not in (None, d["table_id"]):
                         needs.add(node)
-        self._plans[fid] = {"refs": sorted(refs), "blocked": blocked, "formulas": sorted(forms), "needs": sorted(needs), "held": sorted(held)}
+        self._plans[fid] = {"refs": sorted(refs), "blocked": blocked, "formulas": sorted(forms), "needs": sorted(needs), "held": sorted(held), "held_refs": sorted(held_refs, key=lambda p: (p[0], p[1]))}
         return self._plans[fid]
 
     def status(self, fid, present, stack=()):
@@ -332,7 +334,7 @@ class Catalog(object):
             return ("pre" if str(present[fid]).startswith("PRE-") else "created"), [], []
         p = self.plan(fid)
         if p["held"] and not p["blocked"]:
-            return "held", ["it reads %s, which comes through a link" % ", ".join(p["held"])], []
+            return "held", ["it reads %s, which comes through a link" % nr.refs(p["held_refs"])], []
         reasons = list(p["blocked"])
         waits = {n for n in p["needs"] if n not in present}
         if fid in stack:
@@ -340,13 +342,13 @@ class Catalog(object):
         for g in p["formulas"]:
             st, why, w = self.status(g, present, stack + (fid,))
             if st == "out_of_scope":
-                return "out_of_scope", ["it reads the formula %s, which is out of scope by proxy" % self.f[g]["field_name"]], []
+                return "out_of_scope", ["it reads the formula %s, which is out of scope by proxy" % nr.ref(self.f[g]["field_name"], g)], []
             if st == "held":
-                return "held", ["it reads the formula %s, which is held back" % self.f[g]["field_name"]], []
+                return "held", ["it reads the formula %s, which is held back" % nr.ref(self.f[g]["field_name"], g)], []
             if st == "blocked":
-                reasons.append("it reads the formula %s, which cannot be built" % self.f[g]["field_name"])
+                reasons.append("it reads the formula %s, which cannot be built" % nr.ref(self.f[g]["field_name"], g))
             elif st == "pre":
-                reasons.append("it reads the formula %s, which was stored as text" % self.f[g]["field_name"])
+                reasons.append("it reads the formula %s, which was stored as text" % nr.ref(self.f[g]["field_name"], g))
             elif st == "waiting":
                 waits |= set(w)
         if reasons:
@@ -409,14 +411,14 @@ class Catalog(object):
         waiting_on = [{"table_id": t, "table_name": self.tables.get(t, t), "loaded": (TABLE_NODE + t) in present, "formulas": len(ids), "fields": sorted(self.f[i]["field_name"] for i in ids)}
                       for t, ids in sorted(waits_by_table.items(), key=lambda kv: (-len(kv[1]), self.tables.get(kv[0], kv[0]).lower(), kv[0]))]
         order = self._order(table_id, present) if counts["waiting"] else []
-        name = self.tables.get(table_id, table_id)
+        name = nr.ref(self.tables.get(table_id, table_id), table_id)
         advice = []
         if counts["waiting"]:
             advice.append("%d of the %d calculated field(s) in %s read fields that come from other tables, so they cannot be built yet." % (counts["waiting"], counts["total"], name))
             for w in waiting_on:
-                advice.append("Load %s first: %d calculated field(s) of %s depend on it%s." % (w["table_name"], w["formulas"], name, " (its record type exists, but the fields they read do not)" if w["loaded"] else ""))
+                advice.append("Load %s first: %d calculated field(s) of %s depend on it%s." % (nr.ref(w["table_name"], w["table_id"]), w["formulas"], name, " (its record type exists, but the fields they read do not)" if w["loaded"] else ""))
             if order:
-                steps = ["%s (builds %d, unlocks %d)" % (o["table_name"], o["creates"], o["unlocks"]) for o in order]
+                steps = ["%s (builds %d, unlocks %d)" % (nr.ref(o["table_name"], o["table_id"]), o["creates"], o["unlocks"]) for o in order]
                 advice.append("Suggested order: " + ", then ".join(steps) + ".")
                 if sum(1 for o in order if o["table_id"] == table_id) > 1 or any(o["table_id"] == table_id for o in order[:-1]):
                     advice.append("%s appears more than once because its calculated fields and another table's depend on each other: the first run builds what it can, a later run builds the rest." % name)
@@ -425,8 +427,8 @@ class Catalog(object):
         if counts["held_back"]:
             advice.append("%d calculated field(s) read a link or a field that comes through a link, so they are held back: not created, not stored as text. Set the links, then rebuild them in Planning by hand." % counts["held_back"])
         if counts["out_of_scope"]:
-            origin = sorted({o["table_name"] for fid in mine if fid in self.out_of_scope for o in self.out_of_scope[fid]["origins"]}, key=str.lower)
-            advice.append("%d calculated field(s) are out of scope by proxy: they rely on %s, which a person set out of scope. They are not created." % (counts["out_of_scope"], ", ".join(origin)))
+            origin = sorted({(o["table_name"], o.get("table_id")) for fid in mine if fid in self.out_of_scope for o in self.out_of_scope[fid]["origins"]}, key=lambda p: (p[0].lower(), p[1] or ""))
+            advice.append("%d calculated field(s) are out of scope by proxy: they rely on %s, which a person set out of scope. They are not created." % (counts["out_of_scope"], nr.refs(origin)))
         if counts["blocked"]:
             advice.append("%d calculated field(s) cannot be built as formulas (the reasons are listed); each is loaded as a PRE- text field instead." % counts["blocked"])
         if counts["ready"] and not counts["waiting"]:

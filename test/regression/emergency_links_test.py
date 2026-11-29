@@ -264,6 +264,9 @@ check("the counts keep waiting, failed and done apart", r1["counts"]["records_co
       and r1["counts"]["links_set"] == 2 and r1["counts"]["links_waiting"] == 1, r1["counts"])
 check("the failed record is listed by Airtable record ID with the error code only, never the text", r1["failures"] == [{"record_id": "recO4", "reason": "Planning refused this update (RECORD_CONNECTION_LIMIT_EXCEEDED)",
                                                                                                                   "fields": [{"field_id": "fOCus", "field_name": "Customer"}]}], r1["failures"])
+lh1 = er.links_html(r1, "")
+check("the links report says which link fields a refused record was setting, with the name in bold, and carries the styles that fold an ID away",
+      'while setting <b class="ref">[Customer]</b> (fOCus)' in lh1 and "details.ref" in lh1, lh1[lh1.find("Records whose links failed"):][:600])
 check("a refused update names the link fields it carried (names and IDs only)", all(set(x) == {"record_id", "reason", "fields"} for x in r1["failures"]), r1["failures"])
 check("the waiting links are split by link field, with the field's status and its target table",
       [(w["field_name"], w["field_id"], w["target_table_id"], w["status"], w["links"]) for w in r1["waiting_by_field"]] == [("Customer", "fOCus", "tCus", "created", 1)], r1["waiting_by_field"])
