@@ -119,6 +119,15 @@ check("an undecided pair is needs_decision, on both sides", step(h1, "Delta", "r
 check("a link to an out-of-scope table is out of scope by proxy, not a failure: Gamma's links finish without it", step(h1, "Gamma", "run_links")[0]["outcome_class"] == "done" and cls["Gamma"] == "done"
       and [(x["table_name"], x["field_name"], x["origins"][0]["decided_by"], x["origins"][0]["reason"]) for x in h1["out_of_scope"]] == [("Gamma", "Gamma Outside", "T", "test: out of scope")],
       (step(h1, "Gamma", "run_links"), h1["out_of_scope"]))
+om_db, _om_ex = setup("out_merged", hard=True)
+_c = sqlite3.connect(om_db)
+_c.execute("insert into field_groups(group_id, base_id, table_id, survivor_field_id, conflict_rule, reason, decided_by) values (7,?,?,?,?,?,?)", (of.BASE, "tGam", "fGamHub", "review", "test: fold", "T"))
+_c.executemany("insert into field_group_members(group_id, field_id, member_order) values (7,?,?)", [("fGamHub", 0), ("fGamOut", 1)])
+_c.commit(); _c.row_factory = sqlite3.Row
+_scoped, _rows = oc.out_of_scope(_c, of.BASE, ["tGam"], {"tGam": "Gamma"})
+_c.close()
+check("a link to an out-of-scope table that a consolidation group merged is not listed as out of scope by proxy (it keeps the merged rule), though the cascade still knows it",
+      "fGamOut" in _scoped and not any(x["field_id"] == "fGamOut" for x in _rows), [x["field_id"] for x in _rows])
 check("the 31st reference field (30 already there) is structural, listed beside the undecided pair", "already has 30 reference fields" in step(h1, "Delta", "run_links")[0]["detail"]
       and any(c["class"] == "structural" for c in step(h1, "Delta", "run_links")[0]["causes"]))
 check("a link to a record in no saved file waits, it does not fail: the record with one link set and one waiting is partial", cls["Zeta"] == "partial"
