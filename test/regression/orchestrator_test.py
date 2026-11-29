@@ -4,7 +4,7 @@ run; every outcome class from its trigger (409 by context, 5xx, 400, an undecide
 inputs, run again when a component changes or a person asks, with what changed named; transient and waiting never skipped; Ignore failure memory); the run without migration 031;
 production refused, dev and uat run; Cancel then Resume repeats no finished step; the stale rule; Plan sends nothing and writes nothing; no delete of records or record types and no
 direction decided; no record value, token or header anywhere in the log or the result."""
-import json, os, shutil, sqlite3, sys, tempfile
+import json, os, re, shutil, sqlite3, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, os.path.join(ROOT, "test", "regression"))
@@ -131,7 +131,9 @@ check("a link to an out-of-scope table that a consolidation group merged is not 
 check("the 31st reference field (30 already there) is structural, listed beside the undecided pair", "already has 30 reference fields" in step(h1, "Delta", "run_links")[0]["detail"]
       and any(c["class"] == "structural" for c in step(h1, "Delta", "run_links")[0]["causes"]))
 check("a link to a record in no saved file waits, it does not fail: the record with one link set and one waiting is partial", cls["Zeta"] == "partial"
-      and step(h1, "Zeta", "run_links")[-1]["outcome_class"] == "partial" and "wait for records that are not in Planning yet" in step(h1, "Zeta", "run_links")[-1]["detail"], step(h1, "Zeta", "run_links"))
+      and step(h1, "Zeta", "run_links")[-1]["outcome_class"] == "partial" and "link(s) wait: 1 in [" in step(h1, "Zeta", "run_links")[-1]["detail"], step(h1, "Zeta", "run_links"))
+check("the waiting links are named by link field and the table their records come from, each with its ID",
+      re.search(r"1 in \[[^\]]+\] \(fZet\w+\) \(records of \[[^\]]+\] \(t\w+\) are not in Planning yet\)", step(h1, "Zeta", "run_links")[-1]["detail"] or ""), step(h1, "Zeta", "run_links")[-1]["detail"])
 check("a partial step is not sent again in later rounds while nothing it waits on changes (it would set no new link and only look like progress)",
       len(step(h1, "Zeta", "run_links")) == 1, [(s["round"], s["outcome_class"]) for s in step(h1, "Zeta", "run_links")])
 sent = {}
@@ -165,13 +167,13 @@ ld.decide(c, "T", "fDelHub", "many_to_one", None, "test: decided"); c.commit(); 
 h3 = run(hard_db, hard_ex, hfk)
 d3 = step(h3, "Delta", "run_links")
 check("deciding the pair changes the fingerprint: Delta's links run again, and the result says what changed", d3 and d3[0]["outcome_class"] != "skipped"
-      and "the direction of pair Delta Hub was decided" in d3[0]["changed"], d3 and (d3[0]["outcome_class"], d3[0]["changed"]))
+      and "the direction of pair [Delta Hub] (fDelHub) was decided" in d3[0]["changed"], d3 and (d3[0]["outcome_class"], d3[0]["changed"]))
 check("the partner side (Hub) runs again too and now finishes", step(h3, "Hub", "run_links") and step(h3, "Hub", "run_links")[-1]["outcome_class"] == "done", [s["outcome_class"] for s in step(h3, "Hub", "run_links")])
 check("Delta stays structural for its full record type (the 31st reference field)", step(h3, "Delta", "run_links")[-1]["outcome_class"] == "structural", step(h3, "Delta", "run_links")[-1]["detail"])
 c = sqlite3.connect(hard_db); c.execute("update table_scope set decision='in' where table_id='tOut'"); c.commit(); c.close()
 h4 = run(hard_db, hard_ex, hfk)
 g4 = step(h4, "Gamma", "run_links")
-check("bringing the target into scope reruns Gamma's links; the result says the target is now in scope", g4 and g4[0]["outcome_class"] != "skipped" and any("Outside is now in scope" in x for x in g4[0]["changed"]),
+check("bringing the target into scope reruns Gamma's links; the result says the target is now in scope", g4 and g4[0]["outcome_class"] != "skipped" and any("[Outside] (tOut) is now in scope" in x for x in g4[0]["changed"]),
       g4 and g4[0]["changed"])
 check("and Outside itself is loaded, so Gamma finishes", tclass(h4)["Gamma"] == "done" and tclass(h4)["Outside"] == "done", tclass(h4))
 h5 = run(hard_db, hard_ex, hfk)
@@ -211,6 +213,7 @@ check("every grid sits in a scrolling window that takes keyboard focus, and the 
       html.count('class="tablewin"') == html.count('class="tablewin" tabindex="0" role="region"') >= 5 and "<details class=\"sec\">" in html and "<script" not in html.lower())
 check("the report names what unblocks each table and holds no record value or token", "Link directions page" in html and of.SECRET not in html and of.TOKEN not in html)
 check("the report file is named by base and run, plain characters only", orp.file_name(h1) == "%s_%s_report.mhtml" % (of.BASE, h1["run_id"]))
+check("the report shows the names in its sentences in bold and carries the styles that fold an ID away", '<b class="ref">[' in html and "details.ref" in html, html[:300])
 
 # ---- 7. Plan sends nothing and writes nothing
 counts = [q(hard_db, "select count(*) from %s" % t)[0][0] for t in oc.LOG_TABLES]
@@ -356,6 +359,32 @@ check("a real run: phase A counts the records of the four tables from the Stage 
 check("every reading is a share from 0 to 100, and the whole-run bar never goes back within a round", all(0 <= x["phase_pct"] <= 100 and 0 <= x["goal_pct"] <= 100 for x in snaps)
       and all(b["goal_pct"] >= a["goal_pct"] for a, b in zip(snaps, snaps[1:]) if a["round"] == b["round"]), [x["goal_pct"] for x in snaps])
 check("at the end of the run the meter is full", mres["status"] == "converged" and mrun.meter.snapshot()["goal_pct"] == 100.0)
+
+# ---- the owner's UAT message (29 November 2026), rebuilt with fabricated names and IDs: every name is bracketed with its ID, codes are in parentheses
+FJ, FO, TJ, TC = "fldJoinAAAAAAAAA1", "fldOwnrAAAAAAAA1", "tblJoinAAAAAAAA1", "tblCustAAAAAAAA1"
+uat = {"reference_fields": [{"field_id": FJ, "field_name": "Joinlist", "target_table_id": TJ, "status": "failed", "reason": "HTTP 400 {\"code\": \"INVALID_DATA\"}"},
+                            {"field_id": FO, "field_name": "Owner", "target_table_id": TC, "status": "existing", "reason": ""}],
+       "failures": [{"record_id": "recA%d" % i, "reason": "Planning refused this update HTTP 400", "fields": [{"field_id": FO, "field_name": "Owner"}]} for i in range(4)],
+       "counts": {"links_waiting": 6852, "links_set": 3},
+       "waiting_by_field": [{"field_id": FJ, "field_name": "Joinlist", "target_table_id": TJ, "target_table_name": "Join Table", "status": "failed", "links": 6800},
+                            {"field_id": FO, "field_name": "Owner", "target_table_id": TC, "target_table_name": "Customers", "status": "existing", "links": 52}]}
+ucls, ucauses = oc.classify_links(uat, {TJ, TC}, {TJ: "Join Table", TC: "Customers"})
+udetail = oc.detail_of(ucauses)
+check("a refused reference field names its link field in brackets with its ID, and the codes in parentheses",
+      "the reference field of link [Joinlist] (%s) was refused (HTTP 400, INVALID_DATA)" % FJ in udetail, udetail)
+check("refused records name the link fields their update carried", "4 record(s) were refused while setting [Owner] (%s) (HTTP 400)" % FO in udetail, udetail)
+check("the waiting links are split by link field and say why each waits",
+      oc.waiting_text(6852, uat["waiting_by_field"]) == "6852 link(s) wait: 6800 in [Joinlist] (%s) (its reference field was refused), 52 in [Owner] (%s) (records of [Customers] (%s) are not in Planning yet)" % (FJ, FO, TC),
+      oc.waiting_text(6852, uat["waiting_by_field"]))
+check("no code is written in square brackets any more", "[HTTP" not in udetail and "[INVALID" not in udetail, udetail)
+check("a blocked link names its partner field and the partner's table with their IDs",
+      oc.classify_links({"reference_fields": [{"field_id": FO, "field_name": "Owner", "target_table_id": TC, "status": "blocked",
+                                               "pair": {"field_id": "fldBackAAAAAAAA1", "field_name": "Back", "table_id": TC, "table_name": "Customers"}}], "counts": {}}, {TC}, {TC: "Customers"})[1][0]["text"]
+      == "the direction of link [Owner] (%s) (pair: [Back] (fldBackAAAAAAAA1) in [Customers] (%s)) is not decided" % (FO, TC))
+check("an older result without the split by field keeps the plain total", oc.waiting_text(5, []) == "5 link(s) wait for records that are not in Planning yet")
+uh = orp.report_html(dict(h1, tables=[dict(h1["tables"][0], state="again", **{"class": ucls, "causes": ucauses})]), "")
+check("in the report, a name with an Airtable ID is folded into a <details> and the codes are in code style",
+      '<details class="ref"><summary>[Joinlist]</summary> (<span class="refid">%s</span>)</details>' % FJ in uh and '<code class="errcode">INVALID_DATA</code>' in uh)
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("ALL PASS" if ok else "FAILURES")

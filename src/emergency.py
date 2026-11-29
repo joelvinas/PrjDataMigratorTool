@@ -633,7 +633,8 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
             verdict = formula_decision(f, cat, result["fields"], deferred, cat.present_from_map(conn, env.name, ctx.ws), formulas_built)
             if verdict[0] == "defer":
                 deferred[fid] = verdict[2]
-                row.update(attempt1="not attempted", outcome="skipped", reason=verdict[1], waiting_for=sorted({cat.tables.get(cat.table_of(x), x) for x in verdict[2]}, key=str.lower))
+                waits = sorted({(cat.tables.get(cat.table_of(x), x), cat.table_of(x)) for x in verdict[2]}, key=lambda p: (p[0].lower(), p[1] or ""))
+                row.update(attempt1="not attempted", outcome="skipped", reason=verdict[1], waiting_for=[p[0] for p in waits], waiting_for_tables=[list(p) for p in waits])
                 continue
             if verdict[0] == "pre":
                 row.update(attempt1="not attempted")

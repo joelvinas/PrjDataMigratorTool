@@ -12,7 +12,11 @@ const q = () => "base_id=" + encodeURIComponent(baseNow()) + "&stage=" + encodeU
 const td = (text, cls) => el("td", { class: cls || null, text: text === null || text === undefined ? "" : String(text) });
 /* What unblocks a table: the fix, then a link to the page where it is made (a new tab, so this run's result stays on screen for Try again). */
 const fixCell = (t) => el("td", {}, [t.fix || ""].concat(t.fix_link ? [" ", el("a", { href: t.fix_link.href, target: "_blank", rel: "noopener", class: "fix-link", text: "Open " + t.fix_link.label })] : []));
-const CLASS_ORDER =["needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled", "done"];
+/* One cause as a sentence: its text (names bracketed by the server) and its codes in parentheses, which richTd shows in code style. */
+const causeText = (c) => c.text + (c.codes.length ? " (" + c.codes.join(", ") + ")" : "");
+/* The step log's error codes: each one in code style. */
+const codesTd = (codes) => el("td", {}, String(codes || "").split(", ").filter(Boolean).map((c, i) => [i ? ", " : "", el("code", { class: "errcode", text: c })]).flat());
+const CLASS_ORDER = ["needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled", "done"];
 const CLASS_NAME = { needs_decision: "needs decision", structural: "structural", data: "data", transient: "transient", partial: "partial", waiting: "waiting", cancelled: "cancelled", done: "done", skipped: "skipped" };
 const CLASS_ROW = { done: "out-ok", needs_decision: "out-fail", structural: "out-fail", data: "out-fail", transient: "out-hold", partial: "out-hold", waiting: "out-hold" };
 const STATUS_NAME = { converged: "converged: every table is done", stopped_no_progress: "stopped: a round made no progress", round_cap: "stopped at the round cap", cancelled: "cancelled",
@@ -116,15 +120,16 @@ async function plan() {
   const tb = $("planGrid").querySelector("tbody");
   clear(tb);
   d.steps.forEach((s, i) => tb.appendChild(el("tr", { class: s.run ? null : "out-hold" }, [td(i + 1, "num"), td(s.phase), td(s.table_name), td(ACTION_NAME[s.action] || s.action),
-    td(s.run ? "yes" : "skipped"), td(s.reason || (s.changed || []).join("; "))])));
+    td(s.run ? "yes" : "skipped"), richTd(s.reason || (s.changed || []).join("; "))])));
   const tt = $("planTablesGrid").querySelector("tbody");
   clear(tt);
-  d.tables.forEach((t) => tt.appendChild(el("tr", { class: t.state === "done" ? "out-ok" : t.state === "again" ? "out-hold" : null }, [td(t.table_name), td(t.state), td(t.link_fields, "num"), td((t.reasons || []).join("; "))])));
+  d.tables.forEach((t) => tt.appendChild(el("tr", { class: t.state === "done" ? "out-ok" : t.state === "again" ? "out-hold" : null }, [td(t.table_name), td(t.state), td(t.link_fields, "num"), richTd((t.reasons || []).join("; "))])));
   const kb = $("knownGrid").querySelector("tbody");
   clear(kb);
   d.known_good.sequence.forEach((x) => kb.appendChild(el("tr", {}, [td(x.round, "num"), td(x.phase), td(x.table_name), td(ACTION_NAME[x.action] || x.action), td(x.run_id)])));
   fillOutOfScope("planOutGrid", d.out_of_scope);
-  $("alwaysSkipped").textContent = d.known_good.always_skipped.length ? "Never finished on this Workspace: " + d.known_good.always_skipped.map((x) => x.table_name + " (" + (ACTION_NAME[x.action] || x.action) + ")").join(", ") + "." : "";
+  clear($("alwaysSkipped"));
+  $("alwaysSkipped").appendChild(richText(d.known_good.always_skipped.length ? "Never finished on this Workspace: " + d.known_good.always_skipped.map((x) => refText(x.table_name, x.table_id) + " (" + (ACTION_NAME[x.action] || x.action) + ")").join(", ") + "." : ""));
 }
 
 /* ---------- the job ---------- */
@@ -132,7 +137,7 @@ function stopTimer() { if (ra.timer) { clearInterval(ra.timer); ra.timer = null;
 
 function progressText(j) {
   const p = j.progress || {};
-  const parts = ["Run " + (j.run_id || "starting"), p.round ? "round " + p.round + " of " + ra.setup.round_cap : "", p.phase ? "phase " + p.phase : "", p.table ? "table " + p.table : "",
+  const parts = ["Run " + (j.run_id || "starting"), p.round ? "round " + p.round + " of " + ra.setup.round_cap : "", p.phase ? "phase " + p.phase : "", p.table ? "table " + refText(p.table) : "",
     p.steps_done !== undefined ? p.steps_done + " step(s) done" : "", p.elapsed_seconds !== undefined ? p.elapsed_seconds + " s" : ""];
   return parts.filter(Boolean).join(", ");
 }
@@ -149,7 +154,7 @@ function renderLive(j) {
     const s = steps[n];
     tb.appendChild(el("tr", { class: CLASS_ROW[s.outcome_class] || null }, [td(n + 1, "num"), td(s.round, "num"), td(s.phase), td(s.table_name), td(ACTION_NAME[s.action] || s.action),
       td(CLASS_NAME[s.outcome_class] || s.outcome_class), td(s.seconds, "num"), td(s.calls, "num"), td(s.calls_failed, "num"), td(s.records_done, "num"), td(s.links_set, "num"),
-      td(s.error_codes), td(s.detail)]));
+      codesTd(s.error_codes), richTd(s.detail)]));
   }
   if (atEnd) win.scrollTop = win.scrollHeight;
   const count = {};
@@ -185,7 +190,8 @@ function renderJob(j) {
   renderLive(j);
   renderMeter(j);
   if (j.status === "running") {
-    $("progress").textContent = progressText(j) + "...";
+    clear($("progress"));
+    $("progress").appendChild(richText(progressText(j) + "..."));
   } else {
     $("progress").textContent = "";
     stopTimer();
@@ -241,12 +247,12 @@ function renderResult(r, file) {
   notDone.sort((a, b) => CLASS_ORDER.indexOf(a.class) - CLASS_ORDER.indexOf(b.class) || a.table_name.localeCompare(b.table_name)).forEach((t) => {
     const btns = el("td", {}, ["run_table", "run_links"].map((a) => el("button", { type: "button", class: "small", "data-table": t.table_id, "data-action": a,
       text: a === "run_table" ? "Go step" : "Links step", title: "Record that you fixed something the tool cannot see, so this step runs on the next Go" })));
-    nb.appendChild(el("tr", { class: CLASS_ROW[t.class] || null }, [td(CLASS_NAME[t.class] || t.class), td(t.table_name), td(t.causes.map((c) => c.text + (c.codes.length ? " [" + c.codes.join(", ") + "]" : "")).join("; ")), fixCell(t), btns]));
+    nb.appendChild(el("tr", { class: CLASS_ROW[t.class] || null }, [td(CLASS_NAME[t.class] || t.class), td(t.table_name), richTd(t.causes.map(causeText).join("; ")), fixCell(t), btns]));
   });
   nb.querySelectorAll("button[data-action]").forEach((b) => b.addEventListener("click", guarded(() => retry(b.dataset.table, b.dataset.action))));
   const kb = $("skipGrid").querySelector("tbody");
   clear(kb);
-  r.steps.filter((s) => s.outcome_class === "skipped").forEach((s) => kb.appendChild(el("tr", {}, [td(s.round), td(s.table_name), td(ACTION_NAME[s.action] || s.action), td(s.detail)])));
+  r.steps.filter((s) => s.outcome_class === "skipped").forEach((s) => kb.appendChild(el("tr", {}, [td(s.round), td(s.table_name), td(ACTION_NAME[s.action] || s.action), richTd(s.detail)])));
   const tb = $("timeGrid").querySelector("tbody");
   clear(tb);
   const GREW = { planning_items: "Planning items created", records_loaded: "records loaded", records_linked: "records with all links set" };
@@ -260,7 +266,7 @@ function renderResult(r, file) {
   const st = $("stepGrid").querySelector("tbody");
   clear(st);
   r.steps.forEach((s) => st.appendChild(el("tr", { class: CLASS_ROW[s.outcome_class] || null }, [td(s.round, "num"), td(s.phase), td(s.table_name), td(ACTION_NAME[s.action] || s.action),
-    td(CLASS_NAME[s.outcome_class] || s.outcome_class), td(s.seconds, "num"), td(s.calls, "num"), td(s.calls_failed, "num"), td(s.records_done, "num"), td(s.links_set, "num"), td(s.error_codes), td(s.detail)])));
+    td(CLASS_NAME[s.outcome_class] || s.outcome_class), td(s.seconds, "num"), td(s.calls, "num"), td(s.calls_failed, "num"), td(s.records_done, "num"), td(s.links_set, "num"), codesTd(s.error_codes), richTd(s.detail)])));
 }
 
 async function retry(table, action) {

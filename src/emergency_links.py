@@ -27,6 +27,7 @@ import emergency as em
 import linkdirections as ld
 import loadrun as lr
 import loadstate as ls
+import namedrefs as nr
 import planlimits as pl
 import planningtransport as pt
 import recordload as rl
@@ -69,18 +70,24 @@ def _loaded_counts(conn, table_id, env, ws):
 
 
 def _pair(f, cat):
-    """(partner field name, partner table name) of a two-way link, for the 'blocked' reason and the advice (names only), or None for a one-way link. The partner lives in
-    the OTHER table, so it is looked up across the base (`cat`, the formula catalog: every field of the base), never among the run table's own fields. A partner whose
-    own inverse does not point back is not a real pair."""
+    """(partner field ID, partner field name, partner table ID, partner table name) of a two-way link, for the 'blocked' reason and the advice (names and IDs only), or
+    None for a one-way link. The partner lives in the OTHER table, so it is looked up across the base (`cat`, the formula catalog: every field of the base), never among
+    the run table's own fields. A partner whose own inverse does not point back is not a real pair."""
     other = cat.f.get(f.get("inverse_link_field_id") or "")
     if not other or other.get("inverse_link_field_id") != f["field_id"]:
         return None
-    return other["field_name"], cat.tables.get(other["table_id"], other["table_id"])
+    return other["field_id"], other["field_name"], other["table_id"], cat.tables.get(other["table_id"], other["table_id"])
 
 
 def _pair_text(pair):
-    """' (pair: [Partner field] in [Other table])', or '' for a one-way link."""
-    return " (pair: %s in %s)" % pair if pair else ""
+    """' (pair: [Partner field] (fld…) in [Other table] (tbl…))', or '' for a one-way link."""
+    return " (pair: %s in %s)" % (nr.ref(pair[1], pair[0]), nr.ref(pair[3], pair[2])) if pair else ""
+
+
+def out_tables_text(infos):
+    """'[Alpha] (tbl…), [Bravo] (tbl…)': the out-of-scope tables a list of out-of-scope-by-proxy fields point at, each once, by name."""
+    seen = {(i["link_target_table_name"] or "?", i["link_target_table_id"]) for i in infos}
+    return nr.refs(sorted(seen, key=lambda p: (p[0].lower(), p[1] or "")))
 
 
 # ------------------------------------------------------------------ the list of tables that need a second visit (nothing is sent)
@@ -107,8 +114,9 @@ def revisit(conn, base_id, table_id, env_name, ws):
         rows.append(row)
         if dec is False:
             pair = _pair(f, cat)
-            undecided.append({"field_id": f["field_id"], "field_name": f["field_name"], "partner": pair[0] if pair else None, "partner_table_name": pair[1] if pair else None,
-                              "target_table_name": row["target_table_name"]})
+            undecided.append({"field_id": f["field_id"], "field_name": f["field_name"], "partner": pair[1] if pair else None, "partner_table_name": pair[3] if pair else None,
+                              "partner_field_id": pair[0] if pair else None, "partner_table_id": pair[2] if pair else None, "target_table_name": row["target_table_name"],
+                              "pair": pair})
         w = waits.setdefault(tgt, {"table_id": tgt, "table_name": row["target_table_name"], "in_planning": row["target_in_planning"], "link_fields": 0})
         w["link_fields"] += 1
     for h in em.link_holds(cat, table_id).values():
@@ -119,24 +127,24 @@ def revisit(conn, base_id, table_id, env_name, ws):
     held = [dict(h, field_id=fid, field_name=cat.f[fid]["field_name"]) for fid, h in sorted(em.link_holds(cat, table_id).items(), key=lambda kv: (cat.f[kv[0]]["field_name"].lower(), kv[0]))]
     waits_on = [w for _t, w in sorted(waits.items(), key=lambda kv: (kv[1]["table_name"].lower(), kv[0])) if w["table_id"] != table_id]
     advice = []
+    me = nr.ref(schema["table_name"], table_id)
     if not in_planning:
-        advice.append("%s is not in Planning yet: run it in Git-R-Done first." % schema["table_name"])
+        advice.append("%s is not in Planning yet: run it in Git-R-Done first." % me)
     for w in waits_on:
         if not w["in_planning"]:
-            advice.append("Run %s first: %d link field(s) of %s point to it, and it is not in Planning yet." % (w["table_name"], w["link_fields"], schema["table_name"]))
+            advice.append("Run %s first: %d link field(s) of %s point to it, and it is not in Planning yet." % (nr.ref(w["table_name"], w["table_id"]), w["link_fields"], me))
         elif w["registered"] and w["loaded"] < w["registered"]:
-            advice.append("%s has %d of %d records loaded: links to the others will wait." % (w["table_name"], w["loaded"], w["registered"]))
+            advice.append("%s has %d of %d records loaded: links to the others will wait." % (nr.ref(w["table_name"], w["table_id"]), w["loaded"], w["registered"]))
     if undecided:
         advice.append("Decide the direction of %s on the Link directions page: an undecided link is left out of the links pass (only that link)." % ", ".join(
-            x["field_name"] + _pair_text((x["partner"], x["partner_table_name"]) if x["partner"] else None) for x in undecided))
+            nr.ref(x["field_name"], x["field_id"]) + _pair_text(x.pop("pair")) for x in undecided))
     missing = [r for r in rows if not r["reference_field_exists"]]
     if missing:
-        advice.append("%d reference field(s) will be created in %s." % (len(missing), schema["table_name"]))
+        advice.append("%d reference field(s) will be created in %s." % (len(missing), me))
     if held:
         advice.append("%d field(s) get their value through a link: they are not loaded, and a person creates them in Planning once the links are set." % len(held))
     if out_links:
-        advice.append("%d link field(s) point at %s, which a person set out of scope: they are out of scope by proxy and are not set." % (
-            len(out_links), ", ".join(sorted({i["link_target_table_name"] for i in out_links}, key=str.lower))))
+        advice.append("%d link field(s) point at %s, which a person set out of scope: they are out of scope by proxy and are not set." % (len(out_links), out_tables_text(out_links)))
     needs = bool(rows) and (bool(missing) or bool(links_pending) or bool(undecided))
     return {"table_id": table_id, "table_name": schema["table_name"], "in_planning": in_planning, "records": {"registered": reg, "loaded": loaded}, "links_pending": links_pending,
             "link_fields": rows, "waits_on": waits_on, "held_back": held, "undecided": undecided, "out_of_scope": sc.of_table(scoped, table_id), "needs_visit": needs, "advice": advice, "environment": env_name, "workspace_id": ws}
@@ -157,7 +165,7 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
     state = ls.DbState(conn, base_id, ctx.ws)
     env = ctx.env
     res = {"kind": "links", "base_id": base_id, "table_id": table_id, "table_name": schema["table_name"], "stage": ctx.stage, "workspace_id": ctx.ws, "started_at": em.utc_now(), "finished_at": None,
-           "base_name": "", "workspace_name": "", "dry_run": not send, "record_type_id": None, "reference_fields": [], "waiting_by_table": [], "blocked": [], "failures": [], "failure_count": 0,
+           "base_name": "", "workspace_name": "", "dry_run": not send, "record_type_id": None, "reference_fields": [], "waiting_by_table": [], "waiting_by_field": [], "blocked": [], "failures": [], "failure_count": 0,
            "held_back": [], "out_of_scope": [], "notes": [], "cancelled": False, "calls": calls.entries,
            "counts": {"reference_created": 0, "reference_existing": 0, "reference_failed": 0, "reference_waiting": 0, "blocked": 0, "records_pending": 0, "records_complete": 0,
                       "records_partial": 0, "records_waiting": 0, "records_failed": 0, "records_no_links": 0, "links_set": 0, "links_waiting": 0,
@@ -176,7 +184,7 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
     c["out_of_scope"] = len(res["out_of_scope"])
     if res["out_of_scope"]:
         res["notes"].append("%d link field(s) point at %s, which a person set out of scope: they are out of scope by proxy, so no reference field is made and their links are not set." % (
-            len(res["out_of_scope"]), ", ".join(sorted({i["link_target_table_name"] for i in res["out_of_scope"]}, key=str.lower))))
+            len(res["out_of_scope"]), out_tables_text(res["out_of_scope"])))
     if not fields:
         res["notes"].append("This table has no link field that this pass handles.")
 
@@ -201,14 +209,16 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
         fid, tgt = f["field_id"], f["linked_table_id"]
         calls.field_id = fid
         if states is not None and states.get(fid) is False:
-            row.update(status="blocked", reason="the direction of this link pair has not been decided on the Link directions page" + _pair_text(_pair(f, cat)))
+            pair = _pair(f, cat)
+            row.update(status="blocked", reason="the direction of this link pair has not been decided on the Link directions page" + _pair_text(pair))
+            row["pair"] = {"field_id": pair[0], "field_name": pair[1], "table_id": pair[2], "table_name": pair[3]} if pair else None
             res["blocked"].append({"field_id": fid, "field_name": f["field_name"], "reason": row["reason"]})
             c["blocked"] += 1
             inactive.append(row)
             continue
         target_rt = state.get("P-T-" + tgt, env.name)
         if not target_rt:
-            row.update(status="waiting", reason="%s is not in Planning yet: run it in Git-R-Done first" % row["target_table_name"])
+            row.update(status="waiting", reason="%s is not in Planning yet: run it in Git-R-Done first" % nr.ref(row["target_table_name"], tgt))
             c["reference_waiting"] += 1
             inactive.append(row)
             continue
@@ -233,7 +243,7 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
         item["requires"] = ["P-T-" + tgt]
         ok, wid, err, _how = em._try(state, env, tr, item)
         if ok:
-            row.update(status="created", reference_field_id=wid, sent_name=sent, reason="" if sent == name else "the name is taken by a field the record type already has, so it was created as %s" % sent)
+            row.update(status="created", reference_field_id=wid, sent_name=sent, reason="" if sent == name else "the name is taken by a field the record type already has, so it was created as %s" % nr.ref(sent))
             c["reference_created"] += 1
             refs_in_type += 1
             taken.add(sent.strip().lower())
@@ -309,11 +319,17 @@ def _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ct
     lookups = {t: rm.uid_map(conn, base_id, t) for t in sorted({r["target_table_id"] for r, _w in active})}
     field_by_id = {f["field_id"]: f for f in fields}
     to_send, marks = [], []
+    sent_fields = {}                                       # Airtable record ID -> [{field_id, field_name}] of the link fields its update carries (names and IDs only)
+    by_field = {}
 
-    def wait(target, rid, n):
+    def wait(row, rid, n):
+        target = row["target_table_id"]
         w = by_target.setdefault(target, {"table_id": target, "table_name": next((r["target_table_name"] for r in res["reference_fields"] if r["target_table_id"] == target), target), "links": 0, "record_ids": set()})
         w["links"] += n
         w["record_ids"].add(rid)
+        f = by_field.setdefault(row["field_id"], {"field_id": row["field_id"], "field_name": row["field_name"], "target_table_id": target, "target_table_name": row["target_table_name"],
+                                                  "status": row["status"], "links": 0})
+        f["links"] += n
 
     for uid, rid in pend:
         rec = by_id.get(rid)
@@ -321,35 +337,37 @@ def _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ct
         if rec is None or not pid:
             c["records_failed"] += 1
             res["failure_count"] += 1
-            res["failures"].append({"record_id": rid, "reason": "the record is not in the saved file" if rec is None else "the record has no Planning ID in the map"})
+            res["failures"].append({"record_id": rid, "reason": "the record is not in the saved file" if rec is None else "the record has no Planning ID in the map", "fields": []})
             continue
-        data, complete, nlinks, too_many = {}, True, 0, False
+        data, complete, nlinks, too_many, carried = {}, True, 0, [], []
         src = rec.get("fields") or {}
         for row, wid in active:
             f = field_by_id[row["field_id"]]
             ids, missing = rl.link_values({"field_id": f["field_id"]}, rec, lookups[row["target_table_id"]], mapped, [])
             if len(ids) > CONNECTION_CAP:
-                too_many = True
+                too_many.append({"field_id": row["field_id"], "field_name": row["field_name"]})
             if ids:
                 data[wid or "<new reference field>"] = ids
                 nlinks += len(ids)
+                carried.append({"field_id": row["field_id"], "field_name": row["field_name"]})
             if missing:
                 complete = False
                 c["links_waiting"] += missing
-                wait(row["target_table_id"], rid, missing)
+                wait(row, rid, missing)
         for row in inactive:                               # a link field that is blocked, waiting for its table or failed: its values wait too
             vals = src.get(row["field_id"])
             n = len([v for v in (vals if isinstance(vals, list) else []) if isinstance(v, str)])
             if n:
                 complete = False
                 c["links_waiting"] += n
-                wait(row["target_table_id"], rid, n)
+                wait(row, rid, n)
         if too_many:
             c["records_failed"] += 1
             res["failure_count"] += 1
-            res["failures"].append({"record_id": rid, "reason": "a link field holds more than %d links, the most Planning allows (not yet tested)" % CONNECTION_CAP})
+            res["failures"].append({"record_id": rid, "reason": "a link field holds more than %d links, the most Planning allows (not yet tested)" % CONNECTION_CAP, "fields": too_many})
             continue
         if data:
+            sent_fields[rid] = carried
             to_send.append((uid, rid, pid, data, complete, nlinks))
         elif complete:
             c["records_no_links"] += 1
@@ -376,7 +394,10 @@ def _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ct
             c["links_set"] += nl
         rm.mark_pass(conn, [x[0] for x in okay if x[4]], "links", env.name, "planning", ctx.ws or "")
         progress({"phase": "links", "done": n, "total": len(batches), "item": "records"})
+    for x in res["failures"]:                              # a refused update names the link fields it carried; Planning refuses the record as a whole, so it cannot say which one
+        x.setdefault("fields", sent_fields.get(x["record_id"], []))
     res["failures"] = res["failures"][:200]
+    res["waiting_by_field"] = sorted(by_field.values(), key=lambda f: (f["field_name"].lower(), f["field_id"]))
 
 
 def _send_part(tr, rt_id, part, res):

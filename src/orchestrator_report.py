@@ -11,6 +11,7 @@ import re
 from html import escape
 
 import orchestrator as oc
+import namedrefs as nr
 import scopecascade as sc
 
 CLASS_ORDER = ("needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled")
@@ -66,11 +67,12 @@ def _grid(label, heads, rows, min_width=900):
 def report_html(result, css, redact=lambda t: t):
     r = result
     R = lambda x: _e(redact("" if x is None else str(x)))
+    H = lambda x: nr.html(redact("" if x is None else str(x)))         # a sentence: names in bold, each ID folded away until clicked (namedrefs)
     not_done = [t for t in r["tables"] if t["class"] != "done"]
     steps = r["steps"]
     skipped = [s for s in steps if s["outcome_class"] == "skipped"]
     h = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-         "<title>Run everything report</title><style>%s%s</style></head><body><main>" % (css, EXTRA_CSS)]
+         "<title>Run everything report</title><style>%s%s%s</style></head><body><main>" % (css, EXTRA_CSS, nr.CSS)]
     h.append("<h1>Run everything: report of run %s</h1>" % R(r["run_id"]))
     h.append('<p class="meta">Base %s%s, Planning stage %s, Workspace %s%s. Started %s, finished %s (UTC), by %s (%s). Table and field names, counts, classes and error codes only: no record '
              "value is in this report.</p>" % (R(r.get("base_name") or ""), " (%s)" % R(r["base_id"]) if r.get("base_name") else R(r["base_id"]), R(r["stage"]), R(r["workspace_id"]),
@@ -98,8 +100,8 @@ def report_html(result, css, redact=lambda t: t):
             continue
         h.append("<h3>%s (%d)</h3>" % (_e(CLASS_NAME[cls]), len(group)))
         h.append(_grid(CLASS_NAME[cls], ["Table", "Causes", "What unblocks it", "Why another pass"],
-                       [[R("%s (%s)" % (t["table_name"], t["table_id"])), R("; ".join(c["text"] + (" [%s]" % ", ".join(c["codes"]) if c["codes"] else "") for c in t["causes"])), R(t["fix"]),
-                         R("; ".join(t["reasons"]))] for t in group]))
+                       [[R("%s (%s)" % (t["table_name"], t["table_id"])), H("; ".join(c["text"] + nr.codes(c["codes"]) for c in t["causes"])), R(t["fix"]),
+                         H("; ".join(t["reasons"]))] for t in group]))
 
     h.append("<h2>Timing by round and phase</h2>")
     trows = [[R(t["round"]), R("phase %s" % t["phase"] if t["phase"] else "whole round"), R(t["seconds"]), R("" if t["phase"] else _progress_text(t))] for t in r["timings"]]
@@ -110,7 +112,7 @@ def report_html(result, css, redact=lambda t: t):
 
     h.append("<h2>Skipped steps</h2>")
     if skipped:
-        h.append(_grid("Skipped steps", ["Round", "Table", "Step", "Why"], [[R(s["round"]), R(s["table_name"]), R(ACTION_NAME.get(s["action"], s["action"])), R(s["detail"])] for s in skipped]))
+        h.append(_grid("Skipped steps", ["Round", "Table", "Step", "Why"], [[R(s["round"]), R(s["table_name"]), R(ACTION_NAME.get(s["action"], s["action"])), H(s["detail"])] for s in skipped]))
     else:
         h.append("<p>None.</p>")
 
@@ -119,7 +121,7 @@ def report_html(result, css, redact=lambda t: t):
                                 "Reference fields made", "Error codes", "Detail", "What changed", "Git-R-Done reports"],
                    [[R(s["round"]), R(s["phase"]), R(s["table_name"]), R(ACTION_NAME.get(s["action"], s["action"])), R(CLASS_NAME.get(s["outcome_class"], s["outcome_class"])), R(s["seconds"]),
                      R(s["calls"]), R(s["calls_failed"]), R(s["records_done"]), R(s["records_waiting"]), R(s["records_failed"]), R(s["links_set"]), R(s["links_waiting"]), R(s["references_created"]),
-                     R(s["error_codes"]), R(s["detail"]), R("; ".join(s.get("changed") or [])), R(", ".join(sorted((s.get("files") or {}).values())) if isinstance(s.get("files"), dict) else "")]
+                     R(s["error_codes"]), H(s["detail"]), H("; ".join(s.get("changed") or [])), R(", ".join(sorted((s.get("files") or {}).values())) if isinstance(s.get("files"), dict) else "")]
                     for s in steps], 2200))
     h.append("</details>")
 

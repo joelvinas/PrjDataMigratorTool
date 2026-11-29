@@ -183,7 +183,7 @@ check("the CSV carries the primary flag and what a held field reads through", b"
 rv = asking(el.revisit, "tOrd", "dev", "wsDev")
 check("the second-visit list says the table is in Planning, has 4 records loaded and 4 links pending", rv["in_planning"] and rv["records"] == {"registered": 4, "loaded": 4} and rv["links_pending"] == 4, rv)
 check("it says the Customers record type is missing and names the table to run first", [w["table_name"] for w in rv["waits_on"]] == ["Customers"] and not rv["waits_on"][0]["in_planning"]
-      and any("Run Customers first" in a for a in rv["advice"]), rv["advice"])
+      and any("Run [Customers] (tCus) first" in a and "of [Orders] (tOrd)" in a for a in rv["advice"]), rv["advice"])
 check("it lists the held fields and says a visit is needed", len(rv["held_back"]) == 3 and rv["needs_visit"])
 check("a table that is not in Planning cannot be visited", (lambda: (asking(el.revisit, "tCus", "dev", "wsDev")["in_planning"] is False))())
 
@@ -212,21 +212,23 @@ check("an undecided pair blocks that link only: no reference field, no update, l
       and rb["counts"]["blocked"] == 1 and rb["blocked"][0]["field_name"] == "Customer" and not fk.ref_posts() and not fk.patches(), rb["reference_fields"])
 check("the blocked link's values wait (4 links in 3 records)", rb["counts"]["links_waiting"] == 4 and rb["counts"]["records_failed"] == 0 and not fk.patches(), rb["counts"])
 check("the blocked reason names the partner field and its table (the partner lives in the other table)",
-      rb["reference_fields"][0]["reason"].endswith("(pair: Orders in Customers)"), rb["reference_fields"][0]["reason"])
+      rb["reference_fields"][0]["reason"].endswith("(pair: [Orders] (fCOrd) in [Customers] (tCus))")
+      and rb["reference_fields"][0]["pair"] == {"field_id": "fCOrd", "field_name": "Orders", "table_id": "tCus", "table_name": "Customers"}, rb["reference_fields"][0])
 conn.close()
 rdu = links(fk, "tOrd", send=False)
-check("a dry run names the pair the same way", rdu["reference_fields"][0]["status"] == "blocked" and "(pair: Orders in Customers)" in rdu["reference_fields"][0]["reason"], rdu["reference_fields"])
+check("a dry run names the pair the same way", rdu["reference_fields"][0]["status"] == "blocked" and "(pair: [Orders] (fCOrd) in [Customers] (tCus))" in rdu["reference_fields"][0]["reason"], rdu["reference_fields"])
 rvu = asking(el.revisit, "tOrd", "dev", "wsDev")
 check("the second-visit list gives the undecided link's partner and the partner's table, and its advice names the pair",
-      rvu["undecided"] == [{"field_id": "fOCus", "field_name": "Customer", "partner": "Orders", "partner_table_name": "Customers", "target_table_name": "Customers"}]
-      and any("Customer (pair: Orders in Customers)" in a for a in rvu["advice"]), (rvu["undecided"], rvu["advice"]))
+      rvu["undecided"] == [{"field_id": "fOCus", "field_name": "Customer", "partner": "Orders", "partner_table_name": "Customers", "partner_field_id": "fCOrd", "partner_table_id": "tCus",
+                            "target_table_name": "Customers"}]
+      and any("[Customer] (fOCus) (pair: [Orders] (fCOrd) in [Customers] (tCus))" in a for a in rvu["advice"]), (rvu["undecided"], rvu["advice"]))
 class _Cat(object):          # the two attributes of the formula catalog that _pair reads
     f = {"fA": {"field_id": "fA", "field_name": "Ref", "table_id": "tX", "inverse_link_field_id": "fB"},
          "fB": {"field_id": "fB", "field_name": "Back", "table_id": "tY", "inverse_link_field_id": "fZ"}}
     tables = {"tX": "Xs", "tY": "Ys"}
 check("a one-way link, or an inverse that does not point back, has no pair (so no '(pair: ...)' part)",
       el._pair({"field_id": "fA", "inverse_link_field_id": None}, _Cat) is None and el._pair({"field_id": "fA", "inverse_link_field_id": "fB"}, _Cat) is None
-      and el._pair_text(None) == "" and el._pair({"field_id": "fZ", "inverse_link_field_id": "fB"}, _Cat) == ("Back", "Ys"))
+      and el._pair_text(None) == "" and el._pair({"field_id": "fZ", "inverse_link_field_id": "fB"}, _Cat) == ("fB", "Back", "tY", "Ys"))
 conn = sqlite3.connect(dbp); conn.row_factory = sqlite3.Row
 ld.decide(conn, "JV", "fOCus", "many_to_many", "automatic", "test"); conn.commit(); conn.close()
 
@@ -260,7 +262,11 @@ check("the links went out in bulk with the Planning record IDs of the other tabl
 check("the update body carries the key data (the key the owner proved on 23 November 2026)", all("data" in item and "fields" not in item for p in sent for item in p[2]))
 check("the counts keep waiting, failed and done apart", r1["counts"]["records_complete"] == 1 and r1["counts"]["records_failed"] == 1 and r1["counts"]["records_waiting"] == 1 and r1["counts"]["records_no_links"] == 0
       and r1["counts"]["links_set"] == 2 and r1["counts"]["links_waiting"] == 1, r1["counts"])
-check("the failed record is listed by Airtable record ID with the error code only, never the text", r1["failures"] == [{"record_id": "recO4", "reason": "Planning refused this update (RECORD_CONNECTION_LIMIT_EXCEEDED)"}], r1["failures"])
+check("the failed record is listed by Airtable record ID with the error code only, never the text", r1["failures"] == [{"record_id": "recO4", "reason": "Planning refused this update (RECORD_CONNECTION_LIMIT_EXCEEDED)",
+                                                                                                                  "fields": [{"field_id": "fOCus", "field_name": "Customer"}]}], r1["failures"])
+check("a refused update names the link fields it carried (names and IDs only)", all(set(x) == {"record_id", "reason", "fields"} for x in r1["failures"]), r1["failures"])
+check("the waiting links are split by link field, with the field's status and its target table",
+      [(w["field_name"], w["field_id"], w["target_table_id"], w["status"], w["links"]) for w in r1["waiting_by_field"]] == [("Customer", "fOCus", "tCus", "created", 1)], r1["waiting_by_field"])
 check("the waiting link names the table it waits on", [(w["table_name"], w["links"], w["records"]) for w in r1["waiting_by_table"]] == [("Customers", 1, 1)] and r1["waiting_by_table"][0]["in_planning"], r1["waiting_by_table"])
 conn = sqlite3.connect(dbp)
 marked = {r[0] for r in conn.execute("select s.record_id from record_pass_markers m join source_records s on s.source_record_uid=m.source_record_uid where m.pass='links'")}

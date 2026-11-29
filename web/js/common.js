@@ -59,6 +59,8 @@ function richText(text) {
   out.forEach((x) => frag.appendChild(typeof x === "string" ? document.createTextNode(x) : x));
   return frag;
 }
+/* A name for a sentence built on the page, written as the server writes it (namedrefs.ref): "[name] (ID)", or "[name]" without an ID. Show the sentence with richText. */
+const refText = (name, id) => (name ? "[" + name + "]" + (id ? " (" + id + ")" : "") : "[" + (id || "?") + "]");
 /* A table cell holding a sentence from the server (see richText). */
 const richTd = (text, cls) => el("td", { class: cls || null }, richText(text));
 
