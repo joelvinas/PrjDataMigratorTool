@@ -368,6 +368,19 @@ dump = "\n".join(dbc.iterdump()) if False else "".join(str(tuple(r)) for t in ("
 dump6 = "".join(str(tuple(r)) for r in conn6.execute("select * from emergency_field_results"))
 check("no record value and no token is in the database rows the run wrote", SECRET not in dump + dump6 and TOKEN not in dump + dump6)
 check("the text of a failing record call is withheld from the log (it could echo a value)", all((e["error_text"] or "").find(SECRET) < 0 for e in res4["calls"]) and any(e["phase"] == "records" for e in res4["calls"]))
+# ---- report names carry the start to the second; Migration reports reads the new names and the older minute-only ones
+import migrationreports as mr
+_r = {"started_at": "2026-11-28T14:05:09Z", "base_id": BASE, "table_id": "tX"}
+check("the report name carries the run's start to the second", er.stem(_r) == "Git-R-Done_%s_tX_20261128-140509" % BASE and er.links_stem(_r) == "Git-R-Done-links_%s_tX_20261128-140509" % BASE, er.stem(_r))
+check("two runs of one table in the same minute get different names", er.stem(_r) != er.stem(dict(_r, started_at="2026-11-28T14:05:41Z")))
+_d = tempfile.mkdtemp(prefix="emnames_")
+for _name, _typ in ((mr.run_csv_name(BASE, "tNew", "2026-11-28T14:05:09Z"), "text"), (mr.run_csv_name(BASE, "tOld", "2026-11-27T09:30:00Z", seconds=False), "long-text")):
+    with open(os.path.join(_d, _name), "w", encoding="utf-8", newline="") as _f:
+        _f.write("airtable_field_id,implemented_data_type\r\nfA,%s\r\n" % _typ)
+check("the field CSV is found under its new name, and the name matches the report stem", mr.read_run_types(_d, BASE, "tNew", "2026-11-28T14:05:09Z") == {"fA": "text"}
+      and mr.run_csv_name(BASE, "tNew", "2026-11-28T14:05:09Z") == er.stem(dict(_r, table_id="tNew")) + "_fields.csv")
+check("a field CSV written before the change (minutes only) is still found", mr.read_run_types(_d, BASE, "tOld", "2026-11-27T09:30:00Z") == {"fA": "long-text"})
+shutil.rmtree(_d, ignore_errors=True)
 shutil.rmtree(tmp, ignore_errors=True)
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

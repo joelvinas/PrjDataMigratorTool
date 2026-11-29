@@ -82,19 +82,21 @@ def workspaces(conn):
 
 
 # ------------------------------------------------------------------ the implemented type, from the field CSV of the run (out/emergency)
-def run_csv_name(base_id, table_id, run_at):
-    """The field CSV a Git-R-Done run wrote (emergency_report.stem): Git-R-Done_<base>_<table>_<yyyymmdd-hhmm>_fields.csv."""
+def run_csv_name(base_id, table_id, run_at, seconds=True):
+    """The field CSV a Git-R-Done run wrote (emergency_report.stem): Git-R-Done_<base>_<table>_<yyyymmdd-hhmmss>_fields.csv. With seconds=False, the name files had before
+    28 November 2026 (<yyyymmdd-hhmm>, minutes only)."""
     ts = re.sub(r"[^0-9]", "", run_at or "")
     safe = lambda x: re.sub(r"[^A-Za-z0-9_-]", "", x or "")
-    return "Git-R-Done_%s_%s_%s-%s_fields.csv" % (safe(base_id), safe(table_id), ts[:8], ts[8:12])
+    return "Git-R-Done_%s_%s_%s-%s_fields.csv" % (safe(base_id), safe(table_id), ts[:8], ts[8:14] if seconds else ts[8:12])
 
 
 def read_run_types(folder, base_id, table_id, run_at):
     """{Airtable field ID: implemented Planning type} from a run's field CSV, or {} when the file is gone. The CSV holds no record value (emergency_report.csv_rows)."""
     if not folder or not run_at:
         return {}
-    path = os.path.join(folder, run_csv_name(base_id, table_id, run_at))
-    if not os.path.isfile(path):
+    path = next((x for x in (os.path.join(folder, run_csv_name(base_id, table_id, run_at)), os.path.join(folder, run_csv_name(base_id, table_id, run_at, seconds=False)))
+                 if os.path.isfile(x)), None)
+    if path is None:
         return {}
     out = {}
     with open(path, encoding="utf-8-sig", newline="") as f:
