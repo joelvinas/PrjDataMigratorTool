@@ -25,7 +25,7 @@
 <section class="card context" id="ctxCard">
   <h2>Run everything</h2>
   <p class="hint">Takes <strong>every in-scope table</strong> of the base into the Workspace of the Planning stage you pick, and keeps going until nothing more can be done. It works in <strong>rounds</strong> (at most <strong id="roundCap">5</strong>). In each round, <strong>phase A</strong> runs Git-R-Done's Go for every table that is not done (record type, fields and records, no links), and then <strong>phase B</strong> runs the links pass for every table with link fields. Later rounds run again only what was waiting, busy or partly done, or whose inputs changed. A round that makes no progress ends the run.</p>
-  <p class="hint">A step that fails never stops the run. Each step ends in one class: <strong>done</strong>, <strong>transient</strong> (Planning was busy: tried again), <strong>waiting</strong> or <strong>partial</strong> (something it needs is not in Planning yet: tried again), <strong>needs decision</strong> (a person must decide, for example a link pair's direction), <strong>data</strong> (Planning refused a value or type) or <strong>structural</strong> (repeating cannot help, for example a link to an out-of-scope table). <strong>Failure memory:</strong> a step that ended needs decision, data or structural is skipped on the next run while its inputs are the same, and runs again as soon as one changes. Tick <em>Ignore failure memory</em> to run every step once anyway.</p>
+  <p class="hint">A step that fails never stops the run. Each step ends in one class: <strong>done</strong>, <strong>transient</strong> (Planning was busy: tried again), <strong>waiting</strong> or <strong>partial</strong> (something it needs is not in Planning yet: tried again), <strong>needs decision</strong> (a person must decide, for example a link pair's direction), <strong>data</strong> (Planning refused a value or type) or <strong>structural</strong> (repeating cannot help, for example a record type already holding the most reference fields Planning allows). A field that relies on a table set out of scope is not a failure: it is <strong>out of scope by proxy</strong>, left out, and listed with the decision that put the table out. <strong>Failure memory:</strong> a step that ended needs decision, data or structural is skipped on the next run while its inputs are the same, and runs again as soon as one changes. Tick <em>Ignore failure memory</em> to run every step once anyway.</p>
   <p class="hint">Run everything only creates and loads. It never flushes, resets, forgets, deletes a record type or decides a link direction: flush on Git-R-Done by hand, then press Go here. It reads the saved record files only (no Airtable call). The production stage is not built yet.</p>
   <div class="formgrid">
     <label for="stageSel">Planning stage</label>
@@ -102,6 +102,11 @@
     <thead><tr><th class="num">Round</th><th>Phase</th><th>Table</th><th>Step</th><th>Done in run</th></tr></thead><tbody></tbody>
   </table></div>
   <p id="alwaysSkipped" class="hint"></p>
+  <h3>Fields out of scope by proxy</h3>
+  <p class="hint">These rely on a table a person set out of scope (a link to it, a lookup, rollup or count through such a link, or a formula that reads one of those). They are not created and their links are not set; each row shows the decision that put the table out. Bring the table back into scope to undo it.</p>
+  <div class="tablewin" id="planOutWin"><table id="planOutGrid" class="grid compact">
+    <thead><tr><th>Table</th><th>Field</th><th>Kind</th><th>Relies on</th><th>Out-of-scope table</th><th>Set out by</th><th>Decided at</th><th>Reason given</th></tr></thead><tbody></tbody>
+  </table></div>
 </section>
 
 <section class="card" id="resultCard" hidden aria-live="polite">
@@ -126,6 +131,11 @@
   <h3>Fields a person creates in Planning (held back)</h3>
   <div class="tablewin" id="heldWin"><table id="heldGrid" class="grid compact">
     <thead><tr><th>Table</th><th>Field</th><th>Kind</th><th>Through link</th><th>Reads table</th></tr></thead><tbody></tbody>
+  </table></div>
+  <h3>Fields out of scope by proxy</h3>
+  <p class="hint">These rely on a table a person set out of scope (a link to it, a lookup, rollup or count through such a link, or a formula that reads one of those). They are not created and their links are not set; each row shows the decision that put the table out. Bring the table back into scope to undo it.</p>
+  <div class="tablewin" id="outWin"><table id="outGrid" class="grid compact">
+    <thead><tr><th>Table</th><th>Field</th><th>Kind</th><th>Relies on</th><th>Out-of-scope table</th><th>Set out by</th><th>Decided at</th><th>Reason given</th></tr></thead><tbody></tbody>
   </table></div>
   <details>
     <summary><strong>Every step</strong> (the run's part of the log)</summary>

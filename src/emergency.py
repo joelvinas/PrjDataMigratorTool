@@ -36,6 +36,7 @@ import planformula as pf
 import planningtransport as pt
 import recordload as rl
 import recordmap as rm
+import scopecascade as sc
 import tableflush as tf
 import typemap as tm
 
@@ -290,8 +291,11 @@ def attempted_type(field, defaults):
 
 
 def formula_catalog(conn, base_id):
-    """The schema of the base for the formula pre-check and hold-back (planformula.Catalog), using this module's own idea of what each field becomes."""
-    return pf.Catalog(conn, base_id, attempted_type, ARRAY_TYPES, SKIP_TYPES, is_select_lookup)
+    """The schema of the base for the formula pre-check and hold-back (planformula.Catalog), using this module's own idea of what each field becomes. `out_of_scope` holds the
+    fields that are out of scope by proxy (scopecascade.py: they rely on a table a person set out of scope), computed each time."""
+    cat = pf.Catalog(conn, base_id, attempted_type, ARRAY_TYPES, SKIP_TYPES, is_select_lookup)
+    cat.out_of_scope = sc.for_catalog(conn, base_id, cat)
+    return cat
 
 
 def formula_precheck(conn, base_id, table_id, env_name, workspace_id):
@@ -307,11 +311,13 @@ def formula_precheck(conn, base_id, table_id, env_name, workspace_id):
 
 def link_holds(cat, table_id):
     """{field ID: info} for every field of the table whose value comes through a link (linkdeps.hold_reason), judged in dependency order so a formula that reads a held field is held too.
-    Abandoned fields are left to their own rule. Schema only; nothing is sent."""
+    Abandoned fields are left to their own rule, and a field that is out of scope by proxy to its own (scopecascade.py: it is not created, and a person does not create it by hand).
+    Schema only; nothing is sent."""
     fields = [cat.f[i] for i in cat.order.get(table_id, [])]
     held = {}
+    scoped = getattr(cat, "out_of_scope", None) or {}
     for f in formula_order(fields, cat):
-        if f["abandoned"] or f["data_type"] in SKIP_TYPES:
+        if f["abandoned"] or f["data_type"] in SKIP_TYPES or f["field_id"] in scoped:
             continue
         refs = cat.plan(f["field_id"])["refs"] if f["data_type"] == "formula" else ()
         info = lk.hold_reason(f, cat.f, held, refs, cat.tables)
@@ -449,7 +455,7 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
     result = {"base_id": base_id, "table_id": table_id, "table_name": schema["table_name"], "stage": ctx.stage, "workspace_id": ctx.ws, "started_at": started, "finished_at": None,
               "base_name": "", "workspace_name": "", "fields": [], "record_type": {"temp_id": "P-T-" + table_id, "name": schema["table_name"], "planning_id": None, "outcome": None, "error": "", "reused": False},
               "records": {"in_source": None, "loaded": 0, "already_loaded": 0, "failed": 0, "values_not_converted": 0, "failures": [], "note": None},
-              "scan_source": None, "notes": notes, "cancelled": False, "calls": calls.entries, "db_written": False, "db_note": None}
+              "scan_source": None, "notes": notes, "cancelled": False, "calls": calls.entries, "db_written": False, "db_note": None, "out_of_scope": []}
 
     # ---- the records of the table, in memory only (the saved file, or a re-read from Airtable)
     doc = None
@@ -505,6 +511,7 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
     formulas_built = sum(1 for r in existing.values() if r.get("type") == "formula")
     cat = formula_catalog(conn, base_id)
     holds = link_holds(cat, table_id)                   # fields whose value comes through a link: skipped, listed for a person
+    scoped = cat.out_of_scope                           # fields that rely on a table set out of scope: never created, listed with the decision that put them out
     deferred = {}                                       # formula field ID -> what it waits for (another table's fields)
 
     # ---- 2. the fields
@@ -524,8 +531,12 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
                "max_length": s.get("max_len") if s else None, "cardinality": f.get("cardinality"), "cardinality_capped": bool(f.get("cardinality_is_capped")),
                "nulls": f.get("null_count"), "total_records": f.get("row_count"), "options": list(f["choices"]), "definition": f["definition"], "log_span": None,
                "values_not_converted": 0, "note": "", "api_calls": 0, "api_successes": 0, "api_failures": 0,
-               "airtable_primary": bool(f.get("airtable_primary")), "held": None}
+               "airtable_primary": bool(f.get("airtable_primary")), "held": None, "out_of_scope": None}
         result["fields"].append(row)
+        if fid in scoped and not f["abandoned"] and not f["merged"]:
+            row.update(outcome="skipped", reason=scoped[fid]["reason"], out_of_scope=scoped[fid], attempt1="not attempted")
+            result["out_of_scope"].append(scoped[fid])
+            continue
         if f["data_type"] in SKIP_TYPES:
             row.update(outcome="skipped", reason=SKIP_TYPES[f["data_type"]])
             continue
@@ -695,6 +706,11 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
     result["formulas"] = {"built": sum(1 for r in result["fields"] if r["final_type"] == "formula"), "held_back": len(held),
                           "as_text": sum(1 for r in result["fields"] if r["outcome"] == "pre-converted" and r["airtable_type"] == "formula")}
     result["held_back"] = [dict(h, field_id=fid2, field_name=cat.f[fid2]["field_name"]) for fid2, h in sorted(holds.items(), key=lambda kv: (cat.f[kv[0]]["field_name"].lower(), kv[0]))]
+    result["out_of_scope"].sort(key=lambda i: (i["field_name"].lower(), i["field_id"]))
+    if result["out_of_scope"]:
+        origin = sorted({o["table_name"] for i in result["out_of_scope"] for o in i["origins"]}, key=str.lower)
+        notes.append("%d field(s) are out of scope by proxy: they rely on %s, which a person set out of scope. They were not created and their links are not set; the report lists each one "
+                     "with the decision that put it out." % (len(result["out_of_scope"]), ", ".join(origin)))
     if holds:
         notes.append("%d field(s) get their value through a link and were held back (not created, not stored as text). Set the links with the links pass, then create them in Planning by hand: "
                      "the report lists each one." % len(holds))
@@ -777,7 +793,7 @@ def summary_counts(result):
         if f["outcome"] in c:
             c[f["outcome"]] += 1
     r = result["records"]
-    c.update(formulas_built=(result.get("formulas") or {}).get("built", 0), formulas_held_back=(result.get("formulas") or {}).get("held_back", 0), held_back=len(result.get("held_back") or []), records_loaded=r["loaded"], records_already_loaded=r["already_loaded"], records_failed=r["failed"], values_not_converted=r["values_not_converted"],
+    c.update(formulas_built=(result.get("formulas") or {}).get("built", 0), formulas_held_back=(result.get("formulas") or {}).get("held_back", 0), held_back=len(result.get("held_back") or []), out_of_scope=len(result.get("out_of_scope") or []), records_loaded=r["loaded"], records_already_loaded=r["already_loaded"], records_failed=r["failed"], values_not_converted=r["values_not_converted"],
              fields_total=len(result["fields"]))
     return c
 

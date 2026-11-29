@@ -11,6 +11,7 @@ import re
 from html import escape
 
 import orchestrator as oc
+import scopecascade as sc
 
 CLASS_ORDER = ("needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled")
 CLASS_NAME = {"needs_decision": "Needs a decision", "structural": "Structural (repeating cannot help)", "data": "Data (Planning refused a value or type)", "transient": "Transient (Planning was busy)",
@@ -128,6 +129,12 @@ def report_html(result, css, redact=lambda t: t):
     if r["held_back"]:
         h.append(_grid("Held back fields", ["Table", "Field", "Kind", "Through link", "Reads table"],
                        [[R(x["table_name"]), R(x["field_name"]), R(x["kind"]), R(x["through"]), R(x["target_table_name"])] for x in r["held_back"]], 800))
+    else:
+        h.append("<p>None.</p>")
+    h.append("<h2>Fields out of scope by proxy</h2>")
+    h.append("<p>%s</p>" % _e(sc.REPORT_INTRO))
+    if r.get("out_of_scope"):
+        h.append(_grid("Fields out of scope by proxy", sc.REPORT_HEADS, [[R(c) for c in row] for row in sc.report_rows(r["out_of_scope"])], 1200))
     else:
         h.append("<p>None.</p>")
     h.append("<p class=\"meta\">Provisional (not yet proven against a real Workfront): the 500 connections per link field, the reply keys of the bulk link update and the paging of the "

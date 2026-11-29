@@ -12,6 +12,9 @@ in Planning and already marked. For one table, in this order:
        a later run; the links marker is written only when every link of the record was set. A refusal is FAILED, listed by Airtable record ID with the error code only, and the record
        stays pending, so the next run tries only those.
 A lookup, rollup or count cannot be created through the API, so the result lists the fields a person creates in Planning by hand (linkdeps.py).
+A link field that points at a table a person set out of scope is OUT OF SCOPE BY PROXY (scopecascade.py): it is left out before anything else (no direction check, no reference field,
+no link set, and its values never keep a record from finishing), and listed with the decision that put its table out. When the table comes back into scope and the reference field
+is created, the records that finished while the field was left out are reopened so their links are set.
 
 Verified by the owner's Postman run in DEV on 23 November 2026: the reference field create, PATCH with {"data": {field: [record IDs]}} (single and bulk). Provisional: the bulk reply keys of
 a success, the 500 connections per field, whether a list replaces or adds to what the field holds.
@@ -28,6 +31,7 @@ import planlimits as pl
 import planningtransport as pt
 import recordload as rl
 import recordmap as rm
+import scopecascade as sc
 
 CONNECTION_CAP = 500         # connections per reference field (Planning API v2 reference; not yet tested)
 
@@ -78,7 +82,9 @@ def revisit(conn, base_id, table_id, env_name, ws):
     made = {r[0] for r in conn.execute("SELECT source_record_uid FROM record_pass_markers WHERE pass='records' AND environment=? AND workspace_key=?", (env_name, ws or ""))}
     links_pending = len([u for u, _r in rm.pending_records(conn, base_id, table_id, "links", env_name, "planning", ws or "") if u in made]) if reg else None
     rows, waits, undecided = [], {}, []
-    for f in link_fields(schema):
+    scoped = cat.out_of_scope
+    out_links = [scoped[f["field_id"]] for f in link_fields(schema) if f["field_id"] in scoped]
+    for f in [x for x in link_fields(schema) if x["field_id"] not in scoped]:
         tgt = f["linked_table_id"]
         dec = None if states is None else states.get(f["field_id"])
         row = {"field_id": f["field_id"], "field_name": f["field_name"], "target_table_id": tgt, "target_table_name": cat.tables.get(tgt, tgt),
@@ -111,9 +117,12 @@ def revisit(conn, base_id, table_id, env_name, ws):
         advice.append("%d reference field(s) will be created in %s." % (len(missing), schema["table_name"]))
     if held:
         advice.append("%d field(s) get their value through a link: they are not loaded, and a person creates them in Planning once the links are set." % len(held))
+    if out_links:
+        advice.append("%d link field(s) point at %s, which a person set out of scope: they are out of scope by proxy and are not set." % (
+            len(out_links), ", ".join(sorted({i["link_target_table_name"] for i in out_links}, key=str.lower))))
     needs = bool(rows) and (bool(missing) or bool(links_pending) or bool(undecided))
     return {"table_id": table_id, "table_name": schema["table_name"], "in_planning": in_planning, "records": {"registered": reg, "loaded": loaded}, "links_pending": links_pending,
-            "link_fields": rows, "waits_on": waits_on, "held_back": held, "undecided": undecided, "needs_visit": needs, "advice": advice, "environment": env_name, "workspace_id": ws}
+            "link_fields": rows, "waits_on": waits_on, "held_back": held, "undecided": undecided, "out_of_scope": sc.of_table(scoped, table_id), "needs_visit": needs, "advice": advice, "environment": env_name, "workspace_id": ws}
 
 
 # ------------------------------------------------------------------ the run
@@ -132,9 +141,10 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
     env = ctx.env
     res = {"kind": "links", "base_id": base_id, "table_id": table_id, "table_name": schema["table_name"], "stage": ctx.stage, "workspace_id": ctx.ws, "started_at": em.utc_now(), "finished_at": None,
            "base_name": "", "workspace_name": "", "dry_run": not send, "record_type_id": None, "reference_fields": [], "waiting_by_table": [], "blocked": [], "failures": [], "failure_count": 0,
-           "held_back": [], "notes": [], "cancelled": False, "calls": calls.entries,
+           "held_back": [], "out_of_scope": [], "notes": [], "cancelled": False, "calls": calls.entries,
            "counts": {"reference_created": 0, "reference_existing": 0, "reference_failed": 0, "reference_waiting": 0, "blocked": 0, "records_pending": 0, "records_complete": 0,
-                      "records_partial": 0, "records_waiting": 0, "records_failed": 0, "records_no_links": 0, "links_set": 0, "links_waiting": 0}}
+                      "records_partial": 0, "records_waiting": 0, "records_failed": 0, "records_no_links": 0, "links_set": 0, "links_waiting": 0,
+                      "out_of_scope": 0, "records_reopened": 0}}
     c = res["counts"]
     rt_id = state.get("P-T-" + table_id, env.name)
     if not rt_id:
@@ -143,7 +153,13 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
     holds = em.link_holds(cat, table_id)
     res["held_back"] = [dict(h, field_id=fid, field_name=cat.f[fid]["field_name"]) for fid, h in sorted(holds.items(), key=lambda kv: (cat.f[kv[0]]["field_name"].lower(), kv[0]))]
     states = _directions(conn)
-    fields = link_fields(schema)
+    scoped = cat.out_of_scope
+    fields = [f for f in link_fields(schema) if f["field_id"] not in scoped]          # out of scope by proxy: left out before the direction check
+    res["out_of_scope"] = [i for i in sc.of_table(scoped, table_id) if i["kind"] == "link"]
+    c["out_of_scope"] = len(res["out_of_scope"])
+    if res["out_of_scope"]:
+        res["notes"].append("%d link field(s) point at %s, which a person set out of scope: they are out of scope by proxy, so no reference field is made and their links are not set." % (
+            len(res["out_of_scope"]), ", ".join(sorted({i["link_target_table_name"] for i in res["out_of_scope"]}, key=str.lower))))
     if not fields:
         res["notes"].append("This table has no link field that this pass handles.")
 
@@ -222,6 +238,13 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
         except rl.RecordLoadError as e:
             doc = None
             res["notes"].append("The links could not be set: %s" % e)
+        if doc is not None and send:
+            fresh = sorted(row["field_id"] for row, _w in active if row["status"] == "created")
+            if fresh:
+                c["records_reopened"] = reopen_for_new_fields(conn, base_id, table_id, doc, fresh, env.name, ctx.ws)
+                if c["records_reopened"]:
+                    res["notes"].append("%d record(s) had finished their links while a link field was left out (its table was out of scope); they were reopened so the new reference "
+                                        "field's links are set." % c["records_reopened"])
         if doc is not None:
             _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ctx, tr, send, res, by_target, progress, stop, batch)
     for t, w in sorted(by_target.items(), key=lambda kv: (kv[1]["table_name"].lower(), kv[0])):
@@ -232,6 +255,31 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
     res["finished_at"] = em.utc_now()
     res["call_count"] = len(calls.entries)
     return res
+
+
+def reopen_for_new_fields(conn, base_id, table_id, doc, field_ids, env_name, ws):
+    """Remove the links marker of every record of the table that has a value in one of `field_ids`: reference fields created just now, so none of their links was ever set (a record
+    can carry the marker only because the field was left out, its table being out of scope, when the record finished). Reads the link cells in memory for record IDs only. Returns the
+    number of records reopened."""
+    want = set(field_ids)
+    hit = []
+    marked = {r[0]: r[1] for r in conn.execute("SELECT s.record_id, s.source_record_uid FROM source_records s JOIN record_pass_markers m ON m.source_record_uid=s.source_record_uid "
+                                               "AND m.pass='links' AND m.environment=? AND m.workspace_key=? WHERE s.base_id=? AND s.table_id=?", (env_name, ws or "", base_id, table_id))}
+    if not marked:
+        return 0
+    for rec in doc["records"]:
+        if not (isinstance(rec, dict) and rec.get("id") in marked):
+            continue
+        cells = rec.get("fields") or {}
+        if any(isinstance(cells.get(f), list) and any(isinstance(v, str) for v in cells[f]) for f in want):
+            hit.append(marked[rec["id"]])
+    n = 0
+    with conn:
+        for i in range(0, len(hit), 500):
+            part = sorted(hit)[i:i + 500]
+            n += conn.execute("DELETE FROM record_pass_markers WHERE pass='links' AND environment=? AND workspace_key=? AND source_record_uid IN (%s)" % ",".join("?" * len(part)),
+                              [env_name, ws or ""] + part).rowcount
+    return n
 
 
 def _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ctx, tr, send, res, by_target, progress, stop, batch):
@@ -377,11 +425,12 @@ def table_states(conn, base_id, env_name, ws, order):
     made = {r[0] for r in conn.execute("SELECT airtable_field_id FROM load_id_map WHERE system='planning' AND kind='field' AND status='created' AND workfront_id IS NOT NULL AND environment=? AND workspace_key=? "
                                        "AND base_id=? AND airtable_field_id IS NOT NULL", (env_name, ws, base_id))}
     abandoned = set()
+    out_tables = set(sc.out_decisions(conn, base_id))        # a link to a table set out of scope is out of scope by proxy: it is not set, so it never keeps a table from done
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name='field_names'").fetchone():
         abandoned = {r[0] for r in conn.execute("SELECT airtable_field_id FROM field_names WHERE abandoned=1")}
     links = {}
     for r in conn.execute("SELECT table_id, field_id, linked_table_id FROM airtable_fields WHERE base_id=? AND data_type='multipleRecordLinks' AND linked_table_id IS NOT NULL ORDER BY table_id, field_id", (base_id,)):
-        if r[1] not in abandoned:
+        if r[1] not in abandoned and r[2] not in out_tables:
             links.setdefault(r[0], []).append((r[1], r[2]))
     expected = {r[0]: r[1] or 0 for r in conn.execute("SELECT table_id, MAX(row_count) FROM airtable_fields WHERE base_id=? GROUP BY table_id", (base_id,))}
     registered = {r[0]: r[1] for r in conn.execute("SELECT table_id, COUNT(*) FROM source_records WHERE base_id=? GROUP BY table_id", (base_id,))}
