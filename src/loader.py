@@ -70,7 +70,10 @@ def summary_text(plan, base_id, title="Load plan", sent=False):
         L += ["", "Why items are not ready (count of items):"] + ["  %d x %s" % (v, k) for k, v in s["reasons"].items()]
     if s.get("limit_findings"):
         L += ["", "Workfront Planning limits (documented, not yet tested; a person decides, nothing changes on its own):"] + ["  %s: %s" % (f["scope"], f["detail"]) for f in s["limit_findings"]]
-    L += ["", "Tables out of scope (skipped): %d" % s["out_of_scope_tables"], "",
+    L += ["", "Tables out of scope (skipped): %d" % s["out_of_scope_tables"]] + ["  " + x for x in s.get("out_of_scope_table_list", [])]
+    if s.get("out_of_scope_fields"):
+        L += ["Fields out of scope by proxy (they rely on a table set out of scope; on hold, each with its reason in load_plan.csv): %d" % s["out_of_scope_fields"]]
+    L += ["",
           ("This is the plan the run worked from; the counts above say what was sent." if sent else "Nothing was sent to Workfront by this command. Only 'run --send' creates anything (docs/LOADER_PLAN.md).")]
     return "\n".join(L) + "\n"
 
@@ -647,6 +650,7 @@ def main(argv=None, opener=None):
     try:
         inputs = store.loader_inputs(conn, a.base)
         inputs["link_state"] = ld.field_states(conn)
+        inputs["out_tables"], inputs["out_fields"] = tl.scope_inputs(conn, a.base)
         saved = ls.DbState(conn, a.base) if ls.available(conn) else None     # read only here: a dry run only LOOKS at what is already created
         pending = saved.pending(a.env) if (saved is not None and a.cmd != "plan") else []
         done_ids = {} if saved is None or a.cmd == "plan" else {r[0]: r[1] for r in conn.execute("SELECT temp_id, workfront_id FROM load_id_map WHERE environment=? AND base_id=? AND status='created'", (a.env, a.base))}
@@ -655,7 +659,7 @@ def main(argv=None, opener=None):
     finally:
         conn.close()
     plan = lp.build_plan(inputs["review"], inputs["choices"], include_link_fields=not a.no_link_fields, link_state=inputs.get("link_state"), record_counts=inputs.get("record_counts"), field_facts=inputs.get("field_facts"),
-                         only_tables=_only(a, inputs))
+                         only_tables=_only(a, inputs), out_tables=inputs.get("out_tables"), out_fields=inputs.get("out_fields"))
     _write(a.out, "load_plan.csv", plan_csv(plan))
     text = summary_text(plan, a.base)
     if a.cmd == "plan":

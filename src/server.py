@@ -43,6 +43,7 @@ import fieldwriters
 import postmantests
 import sandboxplan
 import linkdirections as ld
+import scopecascade as sc
 import loadconfig
 import loadreset
 import tableflush
@@ -2357,14 +2358,33 @@ def api_depgraph_view(q):
 
 
 def _link_direction_rows(conn):
-    """Non-stale schema rows of the tables that are not out of scope: what the link direction screen and the load order are built from."""
-    out_ids = {r["table_id"] for r in conn.execute("SELECT table_id FROM table_scope WHERE decision='out'")}
+    """Non-stale schema rows of the tables that are not out of scope: what the link direction screen and the load order are built from. Which tables count is
+    ld.out_table_ids, the same rule ld.field_states uses for the load plan."""
+    out_ids = ld.out_table_ids(conn)
     return [r for r in conn.execute("SELECT f.*, %s AS stale FROM airtable_fields f" % STALE_SQL) if not r["stale"] and r["table_id"] not in out_ids]
+
+
+def _out_of_scope_link_rows(conn):
+    """The link fields of in-scope tables that point at a table a person set out of scope: left out of link directions, and named so on the page, with the decision that
+    put the table out (who, when, why). Schema and table_scope only; sorted by table, then field."""
+    out_ids = ld.out_table_ids(conn)
+    if not out_ids:
+        return []
+    rows = []
+    for base_id in sorted({r[0] for r in conn.execute("SELECT DISTINCT base_id FROM table_scope WHERE decision='out'")}):
+        dec = sc.out_decisions(conn, base_id)
+        for r in conn.execute("SELECT f.*, %s AS stale FROM airtable_fields f WHERE f.base_id=? AND f.data_type='multipleRecordLinks'" % STALE_SQL, (base_id,)):
+            if r["stale"] or r["table_id"] in out_ids or r["linked_table_id"] not in dec:
+                continue
+            o = dec[r["linked_table_id"]]
+            rows.append({"table_id": r["table_id"], "table_name": r["table_name"], "field_id": r["field_id"], "field_name": r["field_name"], "linked_table_id": r["linked_table_id"],
+                         "linked_table_name": o["table_name"], "decision": sc.decision_text(o)})
+    return sorted(rows, key=lambda x: (x["table_name"].lower(), x["field_name"].lower(), x["field_id"]))
 
 
 def _direction_payload(conn):
     if not ld.has_direction_columns(conn):
-        return {"available": False, "pairs": [], "counts": {}, "schema_build_blocked": False,
+        return {"available": False, "pairs": [], "counts": {}, "schema_build_blocked": False, "out_of_scope_links": [],
                 "message": "Link directions need migrations 015 to 017 on this database."}
     rows = _link_direction_rows(conn)
     tables = {r["table_id"] for r in rows}
@@ -2377,7 +2397,8 @@ def _direction_payload(conn):
     counts = {"ambiguous": amb["total"], "ambiguous_undecided": amb["undecided"], "ambiguous_by_type": amb["by_type"], "pairs": len(units), "undecided": undecided, "confirmed": sum(1 for u in units if u["status"] == "confirmed"),
               "automatic": sum(1 for u in units if u["status"] == "automatic"),
               "two_way": sum(1 for u in units if len(u["fields"]) == 2), "one_way": sum(1 for u in units if len(u["fields"]) == 1)}
-    return {"available": True, "pairs": units, "counts": counts, "schema_build_blocked": undecided > 0, "type_labels": ld.TYPE_LABEL, "connection_counts": ld.connection_counts(rows), "connection_cap": ld.CAP}
+    return {"available": True, "pairs": units, "counts": counts, "schema_build_blocked": undecided > 0, "type_labels": ld.TYPE_LABEL, "connection_counts": ld.connection_counts(rows), "connection_cap": ld.CAP,
+            "out_of_scope_links": _out_of_scope_link_rows(conn)}
 
 
 def _direction_call(fn_, *a):

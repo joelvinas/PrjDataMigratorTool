@@ -211,7 +211,22 @@ rb = links(fk, "tOrd")
 check("an undecided pair blocks that link only: no reference field, no update, listed with its pair", rb["reference_fields"][0]["status"] == "blocked" and "Link directions" in rb["reference_fields"][0]["reason"]
       and rb["counts"]["blocked"] == 1 and rb["blocked"][0]["field_name"] == "Customer" and not fk.ref_posts() and not fk.patches(), rb["reference_fields"])
 check("the blocked link's values wait (4 links in 3 records)", rb["counts"]["links_waiting"] == 4 and rb["counts"]["records_failed"] == 0 and not fk.patches(), rb["counts"])
+check("the blocked reason names the partner field and its table (the partner lives in the other table)",
+      rb["reference_fields"][0]["reason"].endswith("(pair: Orders in Customers)"), rb["reference_fields"][0]["reason"])
 conn.close()
+rdu = links(fk, "tOrd", send=False)
+check("a dry run names the pair the same way", rdu["reference_fields"][0]["status"] == "blocked" and "(pair: Orders in Customers)" in rdu["reference_fields"][0]["reason"], rdu["reference_fields"])
+rvu = asking(el.revisit, "tOrd", "dev", "wsDev")
+check("the second-visit list gives the undecided link's partner and the partner's table, and its advice names the pair",
+      rvu["undecided"] == [{"field_id": "fOCus", "field_name": "Customer", "partner": "Orders", "partner_table_name": "Customers", "target_table_name": "Customers"}]
+      and any("Customer (pair: Orders in Customers)" in a for a in rvu["advice"]), (rvu["undecided"], rvu["advice"]))
+class _Cat(object):          # the two attributes of the formula catalog that _pair reads
+    f = {"fA": {"field_id": "fA", "field_name": "Ref", "table_id": "tX", "inverse_link_field_id": "fB"},
+         "fB": {"field_id": "fB", "field_name": "Back", "table_id": "tY", "inverse_link_field_id": "fZ"}}
+    tables = {"tX": "Xs", "tY": "Ys"}
+check("a one-way link, or an inverse that does not point back, has no pair (so no '(pair: ...)' part)",
+      el._pair({"field_id": "fA", "inverse_link_field_id": None}, _Cat) is None and el._pair({"field_id": "fA", "inverse_link_field_id": "fB"}, _Cat) is None
+      and el._pair_text(None) == "" and el._pair({"field_id": "fZ", "inverse_link_field_id": "fB"}, _Cat) == ("Back", "Ys"))
 conn = sqlite3.connect(dbp); conn.row_factory = sqlite3.Row
 ld.decide(conn, "JV", "fOCus", "many_to_many", "automatic", "test"); conn.commit(); conn.close()
 
