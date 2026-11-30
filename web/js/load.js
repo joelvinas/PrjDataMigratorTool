@@ -168,15 +168,15 @@ async function loadCore() {
 async function saveCore(r, type, parentCode, parentId, reason) {
   const actor = $("actor").value.trim();
   if (!actor) { setMsg("coreMessage", "Enter your initials first.", "err"); $("actor").focus(); return; }
-  if (!type) { setMsg("coreMessage", "Choose what " + r.table_name + " becomes in Core first.", "err"); return; }
-  if (!parentCode) { setMsg("coreMessage", "Choose the parent object type for " + r.table_name + (coreData.parent_optional[type] ? " (or 'No parent')." : "."), "err"); return; }
-  if (parentCode !== "none" && !HEX32.test(parentId)) { setMsg("coreMessage", "A Workfront ID is 32 hexadecimal characters (0 to 9 and a to f). Check the parent ID for " + r.table_name + ".", "err"); return; }
+  if (!type) { setMsg("coreMessage", "Choose what " + refText(r.table_name, r.table_id) + " becomes in Core first.", "err"); return; }
+  if (!parentCode) { setMsg("coreMessage", "Choose the parent object type for " + refText(r.table_name, r.table_id) + (coreData.parent_optional[type] ? " (or 'No parent')." : "."), "err"); return; }
+  if (parentCode !== "none" && !HEX32.test(parentId)) { setMsg("coreMessage", "A Workfront ID is 32 hexadecimal characters (0 to 9 and a to f). Check the parent ID for " + refText(r.table_name, r.table_id) + ".", "err"); return; }
   const base = baseNow();
   let d = null;
   if (type !== r.core_object_type) d = await api("POST", "/api/core/object-type", { base_id: base, table_id: r.table_id, object_type: type, actor, reason });
   d = await api("POST", "/api/core/parent", parentCode === "none" ? { base_id: base, table_id: r.table_id, none: true, actor, reason } : { base_id: base, table_id: r.table_id, parent_code: parentCode, parent_id: parentId, actor, reason });
   renderCore(d);
-  setMsg("coreMessage", "Saved for " + r.table_name + ".", "ok");
+  setMsg("coreMessage", "Saved for " + refText(r.table_name, r.table_id) + ".", "ok");
 }
 
 async function clearCore(r, reason) {
@@ -186,7 +186,7 @@ async function clearCore(r, reason) {
   await api("POST", "/api/core/parent", { base_id: base, table_id: r.table_id, clear: true, actor, reason });
   const d = await api("POST", "/api/core/object-type", { base_id: base, table_id: r.table_id, object_type: "clear", actor, reason });
   renderCore(d);
-  setMsg("coreMessage", "Cleared for " + r.table_name + ".", "ok");
+  setMsg("coreMessage", "Cleared for " + refText(r.table_name, r.table_id) + ".", "ok");
 }
 
 const all = () => Promise.all([loadCore(), loadPasses(), loadMap(), loadAtt()]);

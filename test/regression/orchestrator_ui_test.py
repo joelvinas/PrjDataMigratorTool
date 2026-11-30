@@ -112,6 +112,26 @@ try:
         check("every scrolling window takes keyboard focus", wins and all(t >= 0 and r == "region" for t, r in wins), wins)
         pg.focus("#notDoneWin")
         check("a window can be focused from the keyboard", pg.evaluate("document.activeElement.id") == "notDoneWin")
+
+        # ---- a name in a sentence (namedrefs / richText): bold, its ID folded away, opened by a click, the ID alone selected by one click, the arrow keys still scroll
+        pg.evaluate("""() => { const tb = document.querySelector('#notDoneGrid tbody');
+            for (let i = 0; i < 60; i++) tb.appendChild(el('tr', {}, [td('x'), td('T' + i), richTd('the reference field of link [Joinlist] (fldJoinAAAAAAAAA' + i + ') was refused (HTTP 400, INVALID_DATA)'), td(''), td('')])); }""")
+        ref = "#notDoneGrid details.ref >> nth=0"
+        check("the name shows bracketed and bold, its ID hidden", pg.inner_text(ref + " >> summary") == "[Joinlist]" and not pg.is_visible("#notDoneGrid .refid >> nth=0")
+              and pg.eval_on_selector("#notDoneGrid details.ref summary", "s => getComputedStyle(s).fontWeight") in ("700", "bold"))
+        check("the codes are in code style, not in square brackets", pg.inner_text("#notDoneGrid code.errcode >> nth=1") == "INVALID_DATA" and "[HTTP" not in pg.inner_text("#notDoneGrid"))
+        pg.click(ref + " >> summary")
+        check("a click on the name shows its ID", pg.is_visible("#notDoneGrid .refid >> nth=0") and pg.inner_text("#notDoneGrid .refid >> nth=0") == "fldJoinAAAAAAAAA0")
+        pg.click("#notDoneGrid .refid >> nth=0")
+        check("one click on the ID selects the ID alone, ready to copy, and leaves it open",
+              pg.evaluate("String(window.getSelection())") == "fldJoinAAAAAAAAA0" and pg.eval_on_selector(ref, "d => d.open"), pg.evaluate("String(window.getSelection())"))
+        pg.click(ref + " >> summary")
+        check("a second click on the name hides the ID again", not pg.eval_on_selector(ref, "d => d.open"))
+        pg.focus("#notDoneGrid details.ref summary")
+        top = pg.eval_on_selector("#notDoneWin", "w => w.scrollTop")
+        for _ in range(8):
+            pg.keyboard.press("ArrowDown")
+        check("with a name focused, the arrow keys still scroll its window", pg.eval_on_selector("#notDoneWin", "w => w.scrollTop") > top)
         check("no script error on the page", not errors, errors)
         br.close()
 finally:

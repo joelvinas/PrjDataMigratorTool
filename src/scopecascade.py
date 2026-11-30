@@ -13,6 +13,8 @@ Nothing here is stored: the result is computed each time from the schema and the
 table brought back into scope undoes the whole knock-on effect on the next run. No abandon decision is written. Pure functions plus one read of table_scope. Deterministic: fields are
 taken in sorted order, the chain follows the shortest path (ties broken by field ID), and the origins are sorted."""
 
+import namedrefs as nr
+
 DERIVED_TYPES = frozenset({"multipleLookupValues", "rollup", "count"})
 LINK_TYPE = "multipleRecordLinks"
 KIND = {LINK_TYPE: "link", "multipleLookupValues": "lookup", "rollup": "rollup", "count": "count", "formula": "formula"}
@@ -83,14 +85,15 @@ def compute(fields, out, refs_of, table_names=None):
     out_info = {}
     for fid in sorted(depth):
         d = fields[fid]
-        chain, cur = [], fid
+        chain, chain_ids, cur = [], [], fid
         while cur is not None:
             chain.append(fields[cur]["field_name"])
+            chain_ids.append(cur)
             last, cur = cur, parent[cur]
         target = fields[last].get("linked_table_id")
         orig = sorted((dict(out[t]) for t in origins[fid] if t in out), key=lambda o: (o["table_name"].lower(), o["table_id"]))
         out_info[fid] = {"field_id": fid, "field_name": d["field_name"], "table_id": d["table_id"], "table_name": tnames.get(d["table_id"], d["table_id"]),
-                         "kind": KIND.get(d.get("data_type"), d.get("data_type") or ""), "depth": depth[fid], "parent_id": parent[fid], "chain": chain,
+                         "kind": KIND.get(d.get("data_type"), d.get("data_type") or ""), "depth": depth[fid], "parent_id": parent[fid], "chain": chain, "chain_ids": chain_ids,
                          "link_target_table_id": target, "link_target_table_name": tnames.get(target, target), "origins": orig}
         out_info[fid]["reason"] = reason_text(out_info[fid])
     return out_info
@@ -101,13 +104,15 @@ def decision_text(o):
     who = o.get("decided_by") or "someone"
     when = (" on " + o["decided_at"]) if o.get("decided_at") else ""
     why = (": " + o["reason"]) if o.get("reason") else ""
-    return "%s is out of scope (decided by %s%s%s)" % (o["table_name"], who, when, why)
+    return "%s is out of scope (decided by %s%s%s)" % (nr.ref(o["table_name"], o.get("table_id")), who, when, why)
 
 
 def reason_text(info):
     """The plain sentence a report shows for one field."""
-    path = " -> ".join(info["chain"] + [info["link_target_table_name"] or "?"])
-    head = "out of scope by proxy: it links to %s" % info["link_target_table_name"] if info["depth"] == 0 else "out of scope by proxy: it relies on %s" % path
+    ids = info.get("chain_ids") or [None] * len(info["chain"])
+    target = nr.ref(info["link_target_table_name"] or "?", info.get("link_target_table_id"))
+    path = " -> ".join([nr.ref(n, i) for n, i in zip(info["chain"], ids)] + [target])
+    head = "out of scope by proxy: it links to %s" % target if info["depth"] == 0 else "out of scope by proxy: it relies on %s" % path
     tail = "; ".join(decision_text(o) for o in info["origins"])
     return "%s. %s. It is not created in Planning and its links are not set." % (head, tail or "The table it relies on is out of scope")
 

@@ -34,7 +34,7 @@ function renderRows(rows) {
     if (r.status === "eligible") box.checked = true; else box.disabled = true;
     box.addEventListener("change", applyState);
     tb.appendChild(el("tr", { class: STATUS_ROW[r.status] || null }, [el("td", null, [box]), td(r.table_name + " (" + r.table_id + ")"), td(r.airtable_field_name ? r.airtable_field_name + " (" + r.airtable_field_id + ")" : ""),
-      td(r.current_primary_name || (r.status === "unchecked" ? "(not read yet)" : "")), td(STATUS[r.status] || r.status), td(r.reason)]));
+      td(r.current_primary_name || (r.status === "unchecked" ? "(not read yet)" : "")), td(STATUS[r.status] || r.status), richTd(r.reason)]));
   });
   $("decideCard").hidden = !rows.some((r) => r.status !== "unchecked");
   applySort("rowGrid");
@@ -74,7 +74,7 @@ function renderResult(j) {
   if (r.file) { p.appendChild(document.createTextNode("Report with who, when and why (also saved in the out/rekey folder): ")); p.appendChild(fileLink(r.file, "re-key report (.mhtml)")); }
   const tb = $("resultGrid").querySelector("tbody");
   clear(tb);
-  (r.results || []).forEach((x) => tb.appendChild(el("tr", { class: x.outcome === "failed" ? "out-fail" : x.outcome === "rekeyed" ? "out-ok" : "out-hold" }, [td(x.table_name + " (" + x.table_id + ")"), td(x.planning_field_name), td(x.outcome), td(x.detail)])));
+  (r.results || []).forEach((x) => tb.appendChild(el("tr", { class: x.outcome === "failed" ? "out-fail" : x.outcome === "rekeyed" ? "out-ok" : "out-hold" }, [td(x.table_name + " (" + x.table_id + ")"), td(x.planning_field_name), td(x.outcome), richTd(x.detail)])));
   $("resultWin").hidden = (r.results || []).length === 0;
 }
 

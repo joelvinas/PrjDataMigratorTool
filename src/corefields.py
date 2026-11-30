@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 import fieldnames as fn
 import loadconfig as lc
 import loadrun as lr
+import namedrefs as nr
 from workfronthttp import HttpError
 
 HEADER = ["field_id", "name", "label", "dataType", "displayType", "description", "isRequired"]
@@ -229,7 +230,7 @@ def scan(rows, http, log, should_stop=lambda: False, progress=lambda p: None):
             hit = sorted((x for x in _rows_of(reply) if str(x.get("name") or "").casefold() == r["name"].casefold() and x.get("ID")), key=lambda x: str(x["ID"]))
             if hit:
                 r["parameterId"], r["lastUpdateDate"] = str(hit[0]["ID"]), str(hit[0].get("lastUpdateDate") or "")
-                r["status"], r["message"], r["checked"] = "exists", ("Found in Workfront as %r." % hit[0]["name"]) if hit[0]["name"] != r["name"] else "", False
+                r["status"], r["message"], r["checked"] = "exists", ("Found in Workfront as %s." % nr.ref(hit[0]["name"])) if hit[0]["name"] != r["name"] else "", False
                 found += 1
             else:
                 if r["status"] == "exists":                   # it was found before and is gone now: offer it for creation again
@@ -273,7 +274,7 @@ def create(rows, env, http, crosswalk, log, should_stop=lambda: False, progress=
             d = (_rows_of(reply) or [{}])[0]
             pid = str(d.get("ID") or d.get("id") or "")
             if not pid:
-                r["status"], r["message"] = "failed", "Workfront answered the create but its reply holds no ID, so the field cannot be recorded. Check Workfront for a field named %r." % r["name"]
+                r["status"], r["message"] = "failed", "Workfront answered the create but its reply holds no ID, so the field cannot be recorded. Check Workfront for a field named %s." % nr.ref(r["name"])
                 error = {"row": r["n"], "name": r["name"], "message": r["message"], "status": None}
                 break
             last = str(d.get("lastUpdateDate") or "")

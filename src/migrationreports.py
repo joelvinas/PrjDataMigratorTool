@@ -14,6 +14,8 @@ import io
 import os
 import re
 import zipfile
+
+import namedrefs as nr
 from html import escape
 
 STAGE_ORDER = ("dev", "uat", "production")
@@ -433,7 +435,7 @@ def overview_html(facts, css, generated_at, db_name="", files=(), redact=lambda 
     mapped = sum(t["records_mapped"] for t in loaded)
     stage, ws = facts["stage"], facts["workspace_id"]
     h = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-         '<title>Migration overview: %s Workspace %s</title><style>%s%s</style></head><body><main>' % (_e(stage), _e(ws), css, OVERVIEW_CSS)]
+         '<title>Migration overview: %s Workspace %s</title><style>%s%s%s</style></head><body><main>' % (_e(stage), _e(ws), css, OVERVIEW_CSS, nr.CSS)]
     h.append("<h1>Airtable to Workfront Planning: migration overview</h1>")
     h.append('<p class="meta">Planning stage <strong>%s</strong>, Workspace <code>%s</code>. Generated %s from database file %s. Built from the migration database only: '
              'nothing was read from Workfront or Airtable to make it, and it holds names, IDs, types and counts, never a record value.</p>' % (_e(stage), _e(ws), _e(generated_at), _e(db_name or "unknown")))
@@ -524,7 +526,7 @@ def overview_html(facts, css, generated_at, db_name="", files=(), redact=lambda 
             h.append("<h3>Steps not done</h3><p>The latest outcome of each step that is not done on this Workspace, most severe first. A step that ended needs decision, data or "
                      "structural is skipped by the next run until its inputs change.</p>")
             h.append(_table(["Table", "Step", "Class", "Last run", "Cause"], [[_td(_e(x["table_name"])), _td(_e(RUNALL_ACTION.get(x["action"], x["action"]))),
-                                                                            _td(_e(x["outcome_class"].replace("_", " ")), "gap"), _td(_code(x["run_id"])), _td(_e(x["detail"]))] for x in ra["open"]]))
+                                                                            _td(_e(x["outcome_class"].replace("_", " ")), "gap"), _td(_code(x["run_id"])), _td(nr.html(x["detail"]))] for x in ra["open"]]))
         else:
             h.append('<p class="ok">Every step that ran on this Workspace is done.</p>')
 

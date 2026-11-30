@@ -249,3 +249,12 @@ button.destroy:hover:not(:disabled) { background: #8f1d16; }
 .xp-key { display: inline-block; width: 14px; height: 8px; border: 1px solid #6b5a2e; border-radius: 2px; }
 .xp-key-blue { background: #3d8ef0; } .xp-key-yellow { background: #f2c230; }
 @media (prefers-reduced-motion: reduce) { .xp-fill { transition: none; } }
+/* A field or table name inside a sentence (src/namedrefs.py, richText in common.js): bold, its Airtable ID hidden until the name is clicked, then selectable in one click. */
+details.ref, details.ref > summary { display: inline; }
+details.ref > summary { cursor: pointer; font-weight: 700; list-style: none; }
+details.ref > summary::-webkit-details-marker { display: none; }
+details.ref > summary::marker { content: ""; }
+details.ref > summary:focus-visible { outline: 2px solid var(--accent, #2563eb); outline-offset: 1px; }
+b.ref { font-weight: 700; }
+.refid { font-family: Consolas, monospace; user-select: all; -webkit-user-select: all; }
+code.errcode { font-size: 12px; }

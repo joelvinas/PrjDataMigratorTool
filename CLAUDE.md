@@ -28,6 +28,7 @@ Every Python module lives in `src/` (run the app with `python src/server.py`, th
 - Say **allowlist** and **blocklist**, never whitelist or blacklist.
 - Docs and report text are plain language for a client audience.
 - **Long grids sit in a scrolling window** (`class="tablewin"`, sticky headings). Every window must stay keyboard-focusable (`web/js/common.js` does this): the owner pans and scrolls with the arrow keys, Page Up/Down, Home and End, and that must not be lost. A browser test covers it.
+- **Names in sentences are bracketed, everywhere** (owner, 29 November 2026). Any message, reason, cause, advice, error or report sentence writes a field or table name as `[Name]`, followed by its Airtable ID in parentheses when known: `[Joinlist] (fldAbc123)`. Build them with `namedrefs.ref` / `refs`, never by hand and never in quotes. Codes go in parentheses, `(HTTP 400, INVALID_DATA)` (`namedrefs.codes`), never in square brackets. Pages show such text through `richText` / `richTd` / `setMsg` (`web/js/common.js`) and HTML reports through `namedrefs.html` with `namedrefs.CSS`: the name in bold, the ID hidden until the name is clicked, then selectable in one click. A grid cell holding only a name is not a sentence and is not bracketed.
 - Match the existing style of nearby code; keep rules as small, separate, testable functions or data.
 
 ## Testing

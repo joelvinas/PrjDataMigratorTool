@@ -51,9 +51,9 @@ check("each field has its kind and its depth from the link", [(got[k]["kind"], g
 check("the chain runs from the field to the link, across tables", got["fC2"]["chain"] == ["Able Score", "Score Twice", "Baker Score", "Baker Names", "To Baker"] and got["fC2"]["link_target_table_name"] == "Baker",
       got["fC2"]["chain"])
 check("a field that relies on two out tables names both decisions, sorted", [o["table_name"] for o in got["fAx"]["origins"]] == ["Baker", "Echo"], got["fAx"]["origins"])
-check("the reason names the origin decision: who, when and why", "Baker is out of scope (decided by JV Tester on 2026-11-20 10:00:00: fabricated: not migrated)" in got["fC2"]["reason"]
-      and got["fC2"]["reason"].startswith("out of scope by proxy: it relies on Able Score -> Score Twice"), got["fC2"]["reason"])
-check("a link's own reason says what it links to", got["fA1"]["reason"].startswith("out of scope by proxy: it links to Baker."), got["fA1"]["reason"])
+check("the reason names the origin decision: who, when and why", "[Baker] (tB) is out of scope (decided by JV Tester on 2026-11-20 10:00:00: fabricated: not migrated)" in got["fC2"]["reason"]
+      and got["fC2"]["reason"].startswith("out of scope by proxy: it relies on [Able Score] (fC2) -> [Score Twice] (fA5)"), got["fC2"]["reason"])
+check("a link's own reason says what it links to", got["fA1"]["reason"].startswith("out of scope by proxy: it links to [Baker] (tB)."), got["fA1"]["reason"])
 again = sc.compute(dict(reversed(list(fields.items()))), OUT, lambda fid: REFS.get(fid, []))
 check("the same answer whatever order the rows come in", json.dumps(again, sort_keys=True) == json.dumps(got, sort_keys=True))
 check("no out table, nothing out of scope", sc.compute(fields, {}, lambda fid: REFS.get(fid, [])) == {})

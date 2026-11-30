@@ -25,6 +25,7 @@ from datetime import datetime, timezone
 import calclex as cl
 import calcxlate as cx
 import loadconfig as lc
+import namedrefs as nr
 
 ENVIRONMENTS = lc.ENVIRONMENTS
 CATEGORY_RE = re.compile(r"^[A-Za-z0-9]{1,64}$")
@@ -193,24 +194,24 @@ def run(conn, environment, base_id, table_id, category_id, category_name, actor,
         f["ctype"], f["cdisp"], f["reuse"] = ctype, cdisp, None
         problem = ""
         if len(same[f["target"]]) > 1:
-            problem = "%d formulas of this table share the name %s; one form can hold a field only once." % (len(same[f["target"]]), f["target"])
+            problem = "%d formulas of this table share the name %s; one form can hold a field only once." % (len(same[f["target"]]), nr.ref(f["target"]))
         else:
             params = _params_by_name(conn, environment, f["target"])
             if len(params) > 1:
-                problem = "The name %s belongs to more than one field in Core." % f["target"]
+                problem = "The name %s belongs to more than one field in Core." % nr.ref(f["target"])
             elif params:
                 pid, existing = params[0]
                 f["reuse"] = pid
                 if existing and ctype and existing != ctype:
-                    problem = "The field %s already exists with the data type %s, but this formula returns %s." % (f["target"], existing, ctype)
+                    problem = "The field %s already exists with the data type %s, but this formula returns %s." % (nr.ref(f["target"]), existing, ctype)
                 else:
                     other = conn.execute("SELECT airtable_field_id FROM calc_formula_crosswalk WHERE environment=? AND category_id=? AND parameter_id=?", (environment, category_id, pid)).fetchone()
                     if other and other[0] != fid:
-                        problem = "The field %s is already on this form for another Airtable field." % f["target"]
+                        problem = "The field %s is already on this form for another Airtable field." % nr.ref(f["target"])
                     elif other:
                         notes.append("Already placed on this form; the push would only update its expression.")
                     else:
-                        notes.append("The field %s already exists in Core and is shared: it is only placed on this form." % f["target"])
+                        notes.append("The field %s already exists in Core and is shared: it is only placed on this form." % nr.ref(f["target"]))
         if problem:
             blocked(f, "BLOCKED_MISSING_REFERENCE", CONFLICT + problem)
         else:

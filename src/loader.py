@@ -24,6 +24,7 @@ import linkdirections as ld
 import loadconfig as lc
 import loadplan as lp
 import loadrun as lr
+import namedrefs as nr
 import loadstate as ls
 import coretransport as ct
 import planningtransport as pt
@@ -312,7 +313,7 @@ def _reset(a, opener=None):
         except rs.ResetError as e:
             sys.exit(str(e))
         name, before, w = r["name"], r["before"], r["wipe"]
-        lines = ["Reset of table %s (%s) in %s, Workspace %s%s" % (a.table, name, env.name.upper(), ws, "" if a.send else ", dry run: nothing was sent"), "",
+        lines = ["Reset of table %s in %s, Workspace %s%s" % (nr.ref(name, a.table), env.name.upper(), ws, "" if a.send else ", dry run: nothing was sent"), "",
                  "Mapped Planning records this tool holds for the table: %d. Pass markers: %s." % (before["mapped"], ", ".join("%s %d" % kv for kv in sorted(before["markers"].items())) or "none")]
         result = {"before": before, "wipe": None, "cleared": None}
         if not a.send:

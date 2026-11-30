@@ -288,7 +288,7 @@ check("the survivor must be one of the members and the rule must exist", raises(
 check("fields of different tables cannot be grouped", "same table" in raises(st.create_group, c, B, "JV", "f1", ["f1", "f8"], "review", "x").message)
 st.abandon(c, B, "JV", "f2", "empty, to test grouping")
 e = raises(st.create_group, c, B, "JV", "f1", ["f1", "f2"], "review", "x")
-check("an abandoned field cannot be grouped, and the message names it", e is not None and "'amount' is abandoned" in e.message, e and e.message)
+check("an abandoned field cannot be grouped, and the message names it", e is not None and "[amount] (f2) is abandoned" in e.message, e and e.message)
 st.unabandon(c, B, "JV", "f2", "test over")
 check("nothing was created by the refused attempts", c.execute("select count(*) from field_groups").fetchone()[0] == 0)
 r = st.create_group(c, B, "JV", "f1", ["f2", "f1"], None, "the same data under two names")

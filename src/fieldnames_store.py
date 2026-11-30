@@ -12,6 +12,7 @@ import io
 import json
 import sqlite3
 import zipfile
+import namedrefs as nr
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 
@@ -347,7 +348,7 @@ def approve_tables(conn, base_id, actor, items=None, mode=None, reason=""):
         name = it.get("name")
         if name is None or str(name).strip() == "":
             if m["verdict"] not in (fn.PASS, fn.AUTO_FIXABLE):
-                raise StoreError("The proposed name for '%s' needs a decision: type the name to approve." % m["old"])
+                raise StoreError("The proposed name for %s needs a decision: type the name to approve." % nr.ref(m["old"], tid))
             name = m["old"] if m["verdict"] == fn.PASS else m["suggested"]
         picks.append((tid, str(name)))
     if not picks:
@@ -360,7 +361,7 @@ def approve_tables(conn, base_id, actor, items=None, mode=None, reason=""):
         if probs or clash:
             why = ", ".join(probs) if probs else "another table already uses that name"
             if items:
-                raise StoreError("'%s' cannot be approved: %s." % (name, why))
+                raise StoreError("%s cannot be approved: %s." % (nr.ref(name), why))
             skipped.append({"table_id": tid, "name": name, "reason": why})
             continue
         pending_names[tid] = name
@@ -488,14 +489,14 @@ def approve_fields(conn, base_id, actor, items=None, mode=None, targets=None, re
         if fid not in res or t not in fn.TARGETS:
             raise StoreError("Unknown field or target.")
         if fid in c["merged"]:
-            raise StoreError("'%s' is consolidated into another field; dissolve the group first." % res[fid]["original"])
+            raise StoreError("%s is consolidated into another field; dissolve the group first." % nr.ref(res[fid]["original"], fid))
         if res[fid]["abandoned"]:
             raise StoreError("That field is abandoned; un-abandon it first.")
         r = res[fid]["targets"][t]
         name = it.get("name")
         name = r["final"] if name is None or str(name).strip() == "" else str(name).strip()
         if r["verdict"] == fn.NEEDS_HUMAN and it.get("name") in (None, "") and not r["proposed"]:
-            raise StoreError("'%s' needs a decision: type the name to approve." % r["candidate"])
+            raise StoreError("%s needs a decision: type the name to approve." % nr.ref(r["candidate"]))
         override[(fid, t)] = name
         picks.append((fid, t, name, True))
     if override:                                        # one run with the typed names in place: each must be clean and no longer in a duplicate group
@@ -503,8 +504,8 @@ def approve_fields(conn, base_id, actor, items=None, mode=None, targets=None, re
         for (fid, t), name in override.items():
             r = again[fid]["targets"][t]
             if r["verdict"] != fn.PASS or r["final"] != name:
-                why = "; ".join(r["reasons"]) or ("it would become '%s'" % r["final"] if r["final"] != name else "it does not pass the rules")
-                raise StoreError("'%s' cannot be approved for the %s of '%s': %s." % (name, t.replace("_", " "), res[fid]["original"], why), 400,
+                why = "; ".join(r["reasons"]) or ("it would become %s" % nr.ref(r["final"]) if r["final"] != name else "it does not pass the rules")
+                raise StoreError("%s cannot be approved for the %s of %s: %s." % (nr.ref(name), t.replace("_", " "), nr.ref(res[fid]["original"], fid), why), 400,
                                  {"field_id": fid, "target": t})
     elif not picks:
         return {"approved": 0, "message": "Nothing to approve."}
@@ -569,9 +570,9 @@ def save_descriptions(conn, base_id, actor, items, reason=""):
             if not f:
                 raise StoreError("Field %s is not in this base." % fid, 404)
             if (scope.get(f["table_id"]) or {}).get("decision") == "out":
-                raise StoreError("'%s' is in a table that is out of scope." % f["field_name"])
+                raise StoreError("%s is in a table that is out of scope." % nr.ref(f["field_name"], fid))
             if fid in merged:
-                raise StoreError("'%s' is consolidated into another field, so it has no description of its own." % f["field_name"])
+                raise StoreError("%s is consolidated into another field, so it has no description of its own." % nr.ref(f["field_name"], fid))
             text = it.get("text")
             text = None if text is None or str(text).strip() == "" else fw.strip_marker(str(text).strip()).strip() or None     # the marker is added each time, never stored
             if text is not None:
@@ -580,7 +581,7 @@ def save_descriptions(conn, base_id, actor, items, reason=""):
                 problems = fd.validate_description(text)
                 errs = [p["message"] for p in problems if p["severity"] == "error"]
                 if errs:
-                    raise StoreError("'%s': %s" % (f["field_name"], " ".join(errs)))
+                    raise StoreError("%s: %s" % (nr.ref(f["field_name"], fid), " ".join(errs)))
                 warnings += [{"field_id": fid, "rule": p["rule"], "message": p["message"]} for p in problems]
                 if text == gen[fid]["generated"]:
                     text = None                          # identical to the generated one: nothing to store

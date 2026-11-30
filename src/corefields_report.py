@@ -9,6 +9,8 @@ one over, and every text passes redact() on the way out. Field names, labels and
 import json
 import os
 import re
+
+import namedrefs as nr
 from html import escape
 
 
@@ -26,7 +28,7 @@ def build_html(job, css, redact=lambda t: t):
     op = job["op"]
     title = {"scan": "Workfront system scan", "create": "Core field creation", "reset": "Core field reset"}[op]
     s = job.get("summary") or {}
-    h = ["<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>%s: %s</title><style>%s\ntd pre{white-space:pre-wrap;word-break:break-all;margin:0;max-width:60em}</style></head><body><main>" % (_e(title), _e(job["env"]), css),
+    h = ["<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>%s: %s</title><style>%s\ntd pre{white-space:pre-wrap;word-break:break-all;margin:0;max-width:60em}%s</style></head><body><main>" % (_e(title), _e(job["env"]), css, nr.CSS),
          "<h1>%s</h1>" % _e(title),
          "<table class=\"kv\"><tbody>",
          "<tr><th>Environment</th><td>%s</td></tr>" % _e(job["env"]),
@@ -41,14 +43,14 @@ def build_html(job, css, redact=lambda t: t):
          "</tbody></table>"]
     err = s.get("error")
     if isinstance(err, dict):
-        h.append("<h2>Where it stopped</h2><p>Row %s, field <strong>%s</strong>: %s</p>" % (_e(err.get("row")), _e(err.get("name")), _e(err.get("message"))))
+        h.append("<h2>Where it stopped</h2><p>Row %s, field %s: %s</p>" % (_e(err.get("row")), nr.html(nr.ref(err.get("name"))), nr.html(err.get("message"))))
     for n in job.get("notes") or []:
-        h.append("<p class=\"note\">%s</p>" % _e(n))
+        h.append("<p class=\"note\">%s</p>" % nr.html(n))
     h.append("<h2>Rows (%d)</h2>" % len(job["rows"]))
     if job["rows"]:
         h.append("<table><thead><tr><th>Row</th><th>field_id</th><th>Name</th><th>Status</th><th>parameterId</th><th>lastUpdateDate</th><th>Message</th></tr></thead><tbody>")
         for r in job["rows"]:
-            h.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % tuple(_e(redact(str(x))) for x in (r["n"], r["field_id"], r["name"], r["status"] or "-", r["parameterId"], r["lastUpdateDate"], r["message"])))
+            h.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>" % (tuple(_e(redact(str(x))) for x in (r["n"], r["field_id"], r["name"], r["status"] or "-", r["parameterId"], r["lastUpdateDate"])) + (nr.html(redact(str(r["message"]))),)))
         h.append("</tbody></table>")
     h.append("<h2>API calls (%d)</h2>" % len(job["entries"]))
     if not job["entries"]:

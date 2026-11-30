@@ -13,6 +13,7 @@ import os
 import re
 from html import escape
 
+import namedrefs as nr
 import scopecascade as sc
 
 SECTIONS = (("record_type", "Record type creation"), ("fields", "Field creation"), ("records", "Records load"), ("reference_fields", "Reference field creation"), ("links", "Links update"))
@@ -37,6 +38,12 @@ def log_ref(span):
     if not span:
         return ""
     return "log entry %d" % span[0] if span[0] == span[1] else "log entries %d to %d" % span
+
+
+def _setting(r):
+    """'; while setting [A] (fld…), [B] (fld…)': the link fields a refused update carried (Planning refuses the record as a whole, so it cannot say which one was at fault)."""
+    fields = r.get("fields") or []
+    return "; while setting %s" % nr.refs((f["field_name"], f["field_id"]) for f in fields) if fields else ""
 
 
 def _through(h):
@@ -109,7 +116,7 @@ def out_of_scope_html(infos, redact=lambda t: t):
 def fields_html(result, css, apilog_name=None, redact=lambda t: t):
     c = result["counts"]
     h = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-         "<title>Git-R-Done field report</title><style>%s%s</style></head><body><main>" % (css, EXTRA_CSS)]
+         "<title>Git-R-Done field report</title><style>%s%s%s</style></head><body><main>" % (css, EXTRA_CSS, nr.CSS)]
     h.append("<h1>Git-R-Done: field report</h1>")
     h.append('<p class="meta">Table <strong>%s</strong> (%s) of base %s, loaded into the Planning Workspace %s (stage %s). Run %s to %s (UTC). Field names, counts and error codes only: '
              "no record value is in this report.</p>" % (_e(result["table_name"]), _e(result["table_id"]), _e(result["base_id"]), _e(result["workspace_id"]), _e(result["stage"]),
@@ -140,7 +147,7 @@ def fields_html(result, css, apilog_name=None, redact=lambda t: t):
     h.append("<li>Database table emergency_field_results: %s</li>" % _e(result["db_note"]))
     h.append("</ul>")
     for n in result["notes"]:
-        h.append('<div class="box warn">%s</div>' % _e(redact(n)))
+        h.append('<div class="box warn">%s</div>' % nr.html(redact(n)))
     h.append("<h2>Fields</h2>")
     h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Fields of this run"><table><thead><tr>')
     heads = ["Airtable name", "Airtable type", "Suggested Planning name", "Suggested Core name", "Suggested label", "Name sent", "Attempted Planning type", "Outcome", "Why",
@@ -169,10 +176,10 @@ def fields_html(result, css, apilog_name=None, redact=lambda t: t):
         h.append('<tr class="o-%s">' % _e(f["outcome"] or "skipped") + "".join([
             _td("<strong>%s</strong>%s<br><code>%s</code>" % (_e(f["field_name"]), " <em>(primary in Airtable)</em>" if f.get("airtable_primary") else "", _e(f["field_id"]))), _td(_e(f["airtable_type"])), _td(_e(f["suggested_planning"])),
             _td(_e(f["suggested_core"])), _td(_e(f["suggested_label"])), _td(_e(f["sent_name"])), _td(_e(att), "wrap"), _td("<strong>%s</strong>" % _e(f["outcome"])),
-            _td(_e(f["reason"]), "wrap"), _td(_e(f["final_name"])), _td(_e(f["final_type"])), _td(_e(redact(err)), "wrap"),
+            _td(nr.html(f["reason"]), "wrap"), _td(_e(f["final_name"])), _td(_e(f["final_type"])), _td(nr.html(redact(err)), "wrap"),
             _td("" if f["max_length"] is None else f["max_length"], "n"), _td(_e(card), "n"), _td("" if f["nulls"] is None else f["nulls"], "n"),
             _td("" if f["total_records"] is None else f["total_records"], "n"), _td(f["values_not_converted"] or "", "n"), _td(opts), _td(_e(f["definition"]), "wrap"), _td(ref),
-            _td(_e(f["note"]), "wrap")]) + "</tr>")
+            _td(nr.html(f["note"]), "wrap")]) + "</tr>")
     h.append("</tbody></table></div>")
     h.append(out_of_scope_html(result.get("out_of_scope") or [], redact))
     held = result.get("held_back") or []
@@ -183,13 +190,13 @@ def fields_html(result, css, apilog_name=None, redact=lambda t: t):
                  "<th>Source field</th><th>Why</th></tr></thead><tbody>")
         for x in held:
             h.append("<tr>%s</tr>" % "".join([_td("<strong>%s</strong><br><code>%s</code>" % (_e(x["field_name"]), _e(x["field_id"]))), _td(_e(x["kind"])), _td(_e(_through(x))),
-                                               _td(_e(x.get("source_field_name") or "")), _td(_e(redact(x["reason"])), "wrap")]))
+                                               _td(_e(x.get("source_field_name") or "")), _td(nr.html(redact(x["reason"])), "wrap")]))
         h.append("</tbody></table></div>")
     if result["records"]["failures"]:
         h.append("<h2>Records that failed</h2><p class=\"meta\">Airtable record IDs and a short reason only (the first %d).</p>" % len(result["records"]["failures"]))
         h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Failed records"><table style="min-width:600px"><thead><tr><th>Airtable record ID</th><th>Reason</th></tr></thead><tbody>')
         for r in result["records"]["failures"]:
-            h.append("<tr>%s%s</tr>" % (_td(_e(r["record_id"])), _td(_e(redact(r["reason"])), "wrap")))
+            h.append("<tr>%s%s</tr>" % (_td(_e(r["record_id"])), _td(nr.html(redact(r["reason"]) + _setting(r)), "wrap")))
         h.append("</tbody></table></div>")
     h.append("</main></body></html>")
     return "".join(h)
@@ -262,7 +269,7 @@ def links_stem(result):
 def links_html(result, css, apilog_name=None, redact=lambda t: t):
     c = result["counts"]
     h = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-         "<title>Git-R-Done links report</title><style>%s%s</style></head><body><main>" % (css, EXTRA_CSS)]
+         "<title>Git-R-Done links report</title><style>%s%s%s</style></head><body><main>" % (css, EXTRA_CSS, nr.CSS)]
     h.append("<h1>Git-R-Done: links report</h1>")
     h.append('<p class="meta">Table <strong>%s</strong> (%s) of base %s, Planning Workspace %s (stage %s). Run %s to %s (UTC)%s. Table, field and record IDs, names, counts and error codes only: '
              "no record value is in this report.</p>" % (_e(result["table_name"]), _e(result["table_id"]), _e(result["base_id"]), _e(result["workspace_id"]), _e(result["stage"]),
@@ -275,11 +282,11 @@ def links_html(result, css, apilog_name=None, redact=lambda t: t):
     h.append("<li>Links %s: %d. Links waiting for a record that is not in Planning yet: %d. A waiting link is not a failure: it is tried again on a later run.</li>" % ("that would be set" if result.get("dry_run") else "set", c["links_set"], c["links_waiting"]))
     h.append("</ul>")
     for n in result["notes"]:
-        h.append('<div class="box warn">%s</div>' % _e(redact(n)))
+        h.append('<div class="box warn">%s</div>' % nr.html(redact(n)))
     if result["blocked"]:
         h.append('<h2>Blocked links (direction not decided)</h2><p class="meta">Decide each pair on the Link directions page (who, when and why are recorded). Only these links are left out; the others were handled.</p><ul>')
         for b in result["blocked"]:
-            h.append("<li><strong>%s</strong> (%s): %s</li>" % (_e(b["field_name"]), _e(b["field_id"]), _e(redact(b["reason"]))))
+            h.append("<li>%s</li>" % nr.html(nr.ref(b["field_name"], b["field_id"]) + ": " + redact(b["reason"])))
         h.append("</ul>")
     h.append("<h2>Reference fields</h2>")
     h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Reference fields"><table style="min-width:900px"><thead><tr><th>Link field</th><th>Points to</th><th>Status</th><th>Planning field ID</th><th>Name sent</th><th>Why</th><th>Log</th></tr></thead><tbody>')
@@ -292,7 +299,7 @@ def links_html(result, css, apilog_name=None, redact=lambda t: t):
             ref = _e(ref)
         h.append('<tr class="o-%s">%s</tr>' % (cls.get(r["status"], "skipped"),
                  "".join([_td("<strong>%s</strong><br><code>%s</code>" % (_e(r["field_name"]), _e(r["field_id"]))), _td("%s (%s)" % (_e(r["target_table_name"]), _e(r["target_table_id"]))), _td(_e(r["status"])),
-                          _td(_e(r["reference_field_id"])), _td(_e(r["sent_name"])), _td(_e(redact(r["reason"])), "wrap"), _td(ref)])))
+                          _td(_e(r["reference_field_id"])), _td(_e(r["sent_name"])), _td(nr.html(redact(r["reason"])), "wrap"), _td(ref)])))
     h.append("</tbody></table></div>")
     if result["waiting_by_table"]:
         h.append('<h2>Waiting links, by the table they wait on</h2><p class="meta">Run the table in Git-R-Done (or finish loading it), then run the links pass again for this table.</p>')
@@ -304,14 +311,14 @@ def links_html(result, css, apilog_name=None, redact=lambda t: t):
         h.append('<h2>Records whose links failed</h2><p class="meta">Airtable record IDs and an error code only (the first %d of %d). They stay on the list and are retried on the next run.</p>' % (len(result["failures"]), result["failure_count"]))
         h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Failed records"><table style="min-width:600px"><thead><tr><th>Airtable record ID</th><th>Reason</th></tr></thead><tbody>')
         for r in result["failures"]:
-            h.append("<tr>%s%s</tr>" % (_td(_e(r["record_id"])), _td(_e(redact(r["reason"])), "wrap")))
+            h.append("<tr>%s%s</tr>" % (_td(_e(r["record_id"])), _td(nr.html(redact(r["reason"]) + _setting(r)), "wrap")))
         h.append("</tbody></table></div>")
     h.append(out_of_scope_html(result.get("out_of_scope") or [], redact))
     if result["held_back"]:
         h.append('<h2>Fields to create in Planning by hand (held back)</h2><p class="meta">Planning cannot create a lookup through its API, and a value that comes through a link is never stored as text. Create each one now that the links are set.</p>')
         h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Held back fields"><table style="min-width:900px"><thead><tr><th>Airtable field</th><th>Kind</th><th>Reads through</th><th>Source field</th><th>Why</th></tr></thead><tbody>')
         for x in result["held_back"]:
-            h.append("<tr>%s</tr>" % "".join([_td("<strong>%s</strong><br><code>%s</code>" % (_e(x["field_name"]), _e(x["field_id"]))), _td(_e(x["kind"])), _td(_e(_through(x))), _td(_e(x.get("source_field_name") or "")), _td(_e(redact(x["reason"])), "wrap")]))
+            h.append("<tr>%s</tr>" % "".join([_td("<strong>%s</strong><br><code>%s</code>" % (_e(x["field_name"]), _e(x["field_id"]))), _td(_e(x["kind"])), _td(_e(_through(x))), _td(_e(x.get("source_field_name") or "")), _td(nr.html(redact(x["reason"])), "wrap")]))
         h.append("</tbody></table></div>")
     h.append("</main></body></html>")
     return "".join(h)

@@ -13,6 +13,7 @@ Only schema metadata is read (the declared options of a field, from airtable_fie
 shown to help a person recognise a list. Nothing is random: a batch ID is "L" plus the next event number.
 """
 import json
+import namedrefs as nr
 
 import datatypes_store as dts
 import fieldnames as fn
@@ -86,11 +87,11 @@ def _taken_names(conn, base_id, settings, skip_list=None):
     table_rows, _ = fs._stored(conn, base_id)
     approved = {tid: r["new_table_name"] for tid, r in table_rows.items() if r["status"] == "approved" and r["new_table_name"]}
     taken = {}
-    for t in fn.table_names(data["tables"], settings, approved).values():
-        taken.setdefault(t["effective"].casefold(), "the table %s" % t["effective"])
+    for tid, t in fn.table_names(data["tables"], settings, approved).items():
+        taken.setdefault(t["effective"].casefold(), "the table %s" % nr.ref(t["effective"], tid))
     for lst in _lists(conn, base_id):
         if lst["list_id"] != skip_list:
-            taken.setdefault(lst["list_name"].casefold(), "the lookup list %s" % lst["list_name"])
+            taken.setdefault(lst["list_name"].casefold(), "the lookup list %s" % nr.ref(lst["list_name"]))
     return taken
 
 
@@ -141,10 +142,10 @@ def check_name(conn, base_id, name, skip_list=None):
     settings, _ = fs.read_settings(conn, base_id)
     bad = fn.violations(name, "planning_name", settings)
     if bad:
-        raise StoreError("The list name %r breaks the Planning naming rules: %s. Proposed: %r." % (name, "; ".join(fn.RULE_BY_ID[r].title for r in bad), fn.clean_table_name(name, settings)))
+        raise StoreError("The list name %s breaks the Planning naming rules: %s. Proposed: %s." % (nr.ref(name), "; ".join(fn.RULE_BY_ID[r].title for r in bad), nr.ref(fn.clean_table_name(name, settings))))
     clash = _taken_names(conn, base_id, settings, skip_list).get(name.casefold())
     if clash:
-        raise StoreError("The list name %r is already used by %s (record type names must be unique in a Workspace). Choose another name." % (name, clash))
+        raise StoreError("The list name %s is already used by %s (record type names must be unique in a Workspace). Choose another name." % (nr.ref(name), clash))
     return name
 
 
@@ -250,7 +251,7 @@ def delete_list(conn, base_id, actor, reason, list_id):
     lst = _own_list(conn, base_id, list_id)
     n = conn.execute("SELECT COUNT(*) FROM field_lookup_decisions WHERE list_id=?", (lst["list_id"],)).fetchone()[0]
     if n:
-        raise StoreError("%d field(s) still use the list %r. Return them to select fields first." % (n, lst["list_name"]), 409)
+        raise StoreError("%d field(s) still use the list %s. Return them to select fields first." % (n, nr.ref(lst["list_name"])), 409)
     with conn:
         conn.execute("DELETE FROM lookup_lists WHERE list_id=?", (lst["list_id"],))
         conn.execute("INSERT INTO lookup_list_events(batch_id, base_id, event_type, list_id, old_name, actor, reason) VALUES (?,?,?,?,?,?,?)",

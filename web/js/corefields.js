@@ -60,7 +60,7 @@ function renderGrid() {
     box.disabled = !!r.parameterId || busy();
     box.addEventListener("change", guarded(async () => { cf.st = await api("POST", "/api/corefields/select", { checked: { [r.n]: box.checked } }); render(); }));
     body.appendChild(el("tr", { class: STATUS_ROW[r.status] || null }, [el("td", null, box), td(r.n, "num"), td(r.field_id), td(r.name), td(r.label), td(r.dataType), td(r.displayType), td(r.description),
-      td(r.isRequired ? "true" : "false"), td(r.parameterId), td(r.lastUpdateDate), td([r.status, r.message].filter(Boolean).join(": "))]));
+      td(r.isRequired ? "true" : "false"), td(r.parameterId), td(r.lastUpdateDate), richTd([r.status, r.message].filter(Boolean).join(": "))]));
   });
   const n = st.rows.length, ticked = st.rows.filter((r) => r.checked).length, have = st.rows.filter((r) => r.parameterId).length;
   $("gridCount").textContent = "(" + fmt(n) + " rows, " + fmt(ticked) + " ticked, " + fmt(have) + " already in Workfront)";
@@ -121,7 +121,7 @@ async function upload() {
     setMsg("pageMessage", e.message, "err");
     const body = $("problemGrid").querySelector("tbody");
     clear(body);
-    (e.problems || []).forEach((p) => body.appendChild(el("tr", null, [td(p.row || "", "num"), td(p.column), td(p.message)])));
+    (e.problems || []).forEach((p) => body.appendChild(el("tr", null, [td(p.row || "", "num"), td(p.column), richTd(p.message)])));
     $("problemWin").hidden = !(e.problems && e.problems.length);
     return;
   }

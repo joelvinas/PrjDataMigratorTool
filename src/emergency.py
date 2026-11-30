@@ -32,6 +32,7 @@ import fieldnames_store as fs
 import linkdeps as lk
 import loadrun as lr
 import loadstate as ls
+import namedrefs as nr
 import planformula as pf
 import planningtransport as pt
 import recordload as rl
@@ -188,8 +189,8 @@ def _definition(r, names):
     if r.get("formula_text"):
         return str(r["formula_text"])
     if r.get("source_link_field_id") or r.get("source_field_id"):
-        via = names.get(r.get("source_link_field_id"), r.get("source_link_field_id") or "?")
-        what = names.get(r.get("source_field_id"), r.get("source_field_id") or "?")
+        via = nr.ref(names.get(r.get("source_link_field_id"), r.get("source_link_field_id") or "?"), r.get("source_link_field_id"))
+        what = nr.ref(names.get(r.get("source_field_id"), r.get("source_field_id") or "?"), r.get("source_field_id"))
         return "%s through link field %s, reading field %s" % (r["data_type"], via, what)
     return ""
 
@@ -354,9 +355,9 @@ def formula_decision(f, cat, rows, deferred, present, built):
     for g in plan["formulas"]:
         waits |= set(deferred.get(g, []))
     if waits:
-        names = sorted({cat.tables.get(cat.table_of(n), n) for n in waits}, key=str.lower)
+        names = sorted({(cat.tables.get(cat.table_of(n), n), cat.table_of(n)) for n in waits}, key=lambda p: (p[0].lower(), p[1] or ""))
         return "defer", "held back: it reads fields that come from %s, which %s not in Planning yet. Run %s first, then run this table again." % (
-            ", ".join(names), "is" if len(names) == 1 else "are", "that table" if len(names) == 1 else "those tables"), sorted(waits)
+            nr.refs(names), "is" if len(names) == 1 else "are", "that table" if len(names) == 1 else "those tables"), sorted(waits)
     by_id = {r["field_id"]: r for r in rows}
 
     def resolve(kind, key):
@@ -368,8 +369,8 @@ def formula_decision(f, cat, rows, deferred, present, built):
         why = []
         for m in tr.missing:
             r = by_id.get(m) or by_id.get(cat.id_by_name(f["table_id"], m) or "")
-            what = (cat.f.get(m) or {}).get("field_name") or m
-            why.append("%s (%s)" % (what, ("was loaded as the text field %s" % r["final_name"]) if r and r["outcome"] == "pre-converted" else (r["reason"] if r and r["reason"] else "it is not in Planning")))
+            what = nr.ref((cat.f.get(m) or {}).get("field_name") or m, m if m in cat.f else None)
+            why.append("%s (%s)" % (what, ("was loaded as the text field %s" % nr.ref(r["final_name"])) if r and r["outcome"] == "pre-converted" else (r["reason"] if r and r["reason"] else "it is not in Planning")))
         return "pre", "this formula cannot be built as a Planning formula: " + ("it reads " + "; ".join(why) if why else tr.reason.rstrip("."))
     if built >= pf.MAX_FORMULAS:
         return "pre", "the record type already has %d formula fields, the most Planning allows" % pf.MAX_FORMULAS
@@ -427,7 +428,7 @@ def prepare_record_type(conn, state, env, tr, rt_item, rt_id, base_id, table_id,
             perms = tr.field_permissions(f["id"])
             prep["permissions"] = perms
             if perms:
-                prep["delete_refused"] += " (this token on the field %s: %s)" % (f["name"], ", ".join("%s=%s" % (k, str(v).lower()) for k, v in sorted(perms.items())))
+                prep["delete_refused"] += " (this token on the field %s: %s)" % (nr.ref(f["name"]), ", ".join("%s=%s" % (k, str(v).lower()) for k, v in sorted(perms.items())))
         new_name = RENAMED_PREFIX + f["name"]
         out = tr.rename_field(f["id"], new_name)
         if out["renamed"]:
@@ -440,12 +441,12 @@ def prepare_record_type(conn, state, env, tr, rt_item, rt_id, base_id, table_id,
             prep["failed"].append(dict(f, reason=("HTTP %s: " % out["status"] if out.get("status") else "") + str(out["reason"])[:200]))
     prep["taken"] = sorted({x["name"] for x in prep["protected"] + prep["failed"] + prep["kept"] if x["id"] not in mine and x["name"]}, key=str.lower)
     if prep["renamed"]:
-        notes.append("Planning would not delete %d default field(s), so they were renamed with the prefix \"%s\" instead (%s). Workfront's answer to the delete: %s" % (len(prep["renamed"]), RENAMED_PREFIX.strip(), ", ".join(sorted(x["name"] for x in prep["renamed"])), prep.get("delete_refused") or "none"))
+        notes.append("Planning would not delete %d default field(s), so they were renamed with the prefix \"%s\" instead (%s). Workfront's answer to the delete: %s" % (len(prep["renamed"]), RENAMED_PREFIX.strip(), nr.refs((n, None) for n in sorted(x["name"] for x in prep["renamed"])), prep.get("delete_refused") or "none"))
     if prep["protected"]:
         notes.append("Planning will neither delete nor rename its default fields through the API (%s). Delete: %s Rename: %s. They were left in place; an Airtable field with the same name is created with the prefix %s." % (
-            ", ".join(sorted(x["name"] for x in prep["protected"])), prep.get("delete_refused") or "none", prep.get("rename_refused") or "none", CONFLICT))
+            nr.refs((n, None) for n in sorted(x["name"] for x in prep["protected"])), prep.get("delete_refused") or "none", prep.get("rename_refused") or "none", CONFLICT))
     if prep["failed"]:
-        notes.append("%d default field(s) could be neither deleted nor renamed (%s). An Airtable field with the same name is created with the prefix %s." % (len(prep["failed"]), ", ".join(sorted(x["name"] for x in prep["failed"])), CONFLICT))
+        notes.append("%d default field(s) could be neither deleted nor renamed (%s). An Airtable field with the same name is created with the prefix %s." % (len(prep["failed"]), nr.refs((n, None) for n in sorted(x["name"] for x in prep["failed"])), CONFLICT))
     return True, pk_id
 
 
@@ -568,7 +569,7 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
         send_name = CONFLICT + sent if sent.lower() in taken else sent
         row["sent_name"] = send_name
         if send_name != sent:
-            row["note"] = "the name is taken by a field Planning keeps in the record type, so the field is created as %s" % send_name
+            row["note"] = "the name is taken by a field Planning keeps in the record type, so the field is created as %s" % nr.ref(send_name)
 
         # two-part check: the real type was refused AND there is nothing to store (every value empty) -> plain text, so it does not use up a long-text slot.
         # "Empty" is known from the scan of the records, or, when no records could be read, from the Stage 1 profile (null count equals row count).
@@ -633,7 +634,8 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
             verdict = formula_decision(f, cat, result["fields"], deferred, cat.present_from_map(conn, env.name, ctx.ws), formulas_built)
             if verdict[0] == "defer":
                 deferred[fid] = verdict[2]
-                row.update(attempt1="not attempted", outcome="skipped", reason=verdict[1], waiting_for=sorted({cat.tables.get(cat.table_of(x), x) for x in verdict[2]}, key=str.lower))
+                waits = sorted({(cat.tables.get(cat.table_of(x), x), cat.table_of(x)) for x in verdict[2]}, key=lambda p: (p[0].lower(), p[1] or ""))
+                row.update(attempt1="not attempted", outcome="skipped", reason=verdict[1], waiting_for=[p[0] for p in waits], waiting_for_tables=[list(p) for p in waits])
                 continue
             if verdict[0] == "pre":
                 row.update(attempt1="not attempted")
@@ -714,19 +716,19 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
     result["held_back"] = [dict(h, field_id=fid2, field_name=cat.f[fid2]["field_name"]) for fid2, h in sorted(holds.items(), key=lambda kv: (cat.f[kv[0]]["field_name"].lower(), kv[0]))]
     result["out_of_scope"].sort(key=lambda i: (i["field_name"].lower(), i["field_id"]))
     if result["out_of_scope"]:
-        origin = sorted({o["table_name"] for i in result["out_of_scope"] for o in i["origins"]}, key=str.lower)
+        origin = sorted({(o["table_name"], o.get("table_id")) for i in result["out_of_scope"] for o in i["origins"]}, key=lambda p: (p[0].lower(), p[1] or ""))
         notes.append("%d field(s) are out of scope by proxy: they rely on %s, which a person set out of scope. They were not created and their links are not set; the report lists each one "
-                     "with the decision that put it out." % (len(result["out_of_scope"]), ", ".join(origin)))
+                     "with the decision that put it out." % (len(result["out_of_scope"]), nr.refs(origin)))
     if holds:
         notes.append("%d field(s) get their value through a link and were held back (not created, not stored as text). Set the links with the links pass, then create them in Planning by hand: "
                      "the report lists each one." % len(holds))
     if held:
         by_table = {}
         for r in held:
-            for t in r["waiting_for"]:
-                by_table[t] = by_table.get(t, 0) + 1
+            for t in r.get("waiting_for_tables") or [[n, None] for n in r["waiting_for"]]:
+                by_table[tuple(t)] = by_table.get(tuple(t), 0) + 1
         notes.append("%d calculated field(s) were held back (not created, not stored as text) because they read fields from other tables that are not in Planning yet: %s. Run those tables first, "
-                     "then run this table again; nothing is created twice." % (len(held), ", ".join("%s (%d)" % (t, by_table[t]) for t in sorted(by_table, key=str.lower))))
+                     "then run this table again; nothing is created twice." % (len(held), ", ".join("%s: %d" % (nr.ref(*t), by_table[t]) for t in sorted(by_table, key=lambda p: (p[0].lower(), p[1] or "")))))
     for row in result["fields"]:
         row["log_span"] = calls.span(row["field_id"])
         mine = [e for e in calls.entries if e["field_id"] == row["field_id"]]
@@ -761,7 +763,7 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
                 result["records"]["reconcile"] = rc
                 if rc["missing"]:
                     notes.append("%d record(s) this tool had loaded are no longer in Planning, so they were loaded again%s." % (rc["missing"], "; the links of %d record(s) in %s will be set again by the links pass"
-                                 % (sum(x["reopened"] for x in rc["reopened"]), ", ".join(x["name"] for x in rc["reopened"])) if rc["reopened"] else ""))
+                                 % (sum(x["reopened"] for x in rc["reopened"]), nr.refs((x["name"], x.get("table_id")) for x in rc["reopened"])) if rc["reopened"] else ""))
                 if rc["note"]:
                     notes.append(rc["note"])
             except Exception as e:

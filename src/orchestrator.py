@@ -39,6 +39,7 @@ import draftmigrations as dm
 import emergency as em
 import emergency_links as el
 import loadrun as lr
+import namedrefs as nr
 import planlimits as pl
 import recordload as rl
 import scopecascade as sc
@@ -362,7 +363,8 @@ def context_changed(old_parts_json, new_parts):
 
 
 def what_changed(old, new, field_names, table_names):
-    """Plain sentences for the components that differ between two parts dicts (names only)."""
+    """Plain sentences for the components that differ between two parts dicts (names and IDs only). field_names: {link field ID: name}; table_names: {link field ID:
+    (target table name, target table ID)}, or a bare name when the ID is not known."""
     plain = {"records_registered": "the number of registered records changed", "extract_sha256": "the saved record file changed",
              "records_in_planning": "the records this tool has in Planning changed (for example after a flush)", "record_type": "the record type appeared or was forgotten",
              "retry_request": "a person asked to try this step again", "fields": "the field names, types or abandon decisions changed", "schema_ingested": "the schema was ingested again",
@@ -382,11 +384,12 @@ def what_changed(old, new, field_names, table_names):
             out.append("%s changed" % k)
             continue
         fid, what = m.groups()
-        fname = field_names.get(fid, fid)
+        fname = nr.ref(field_names.get(fid, fid), fid)
         if what == "direction":
             out.append("the direction of pair %s was %s" % (fname, "decided" if b == "decided" else "changed"))
         else:
-            tgt = table_names.get(fid, fid)
+            t = table_names.get(fid, fid)
+            tgt = nr.ref(*t) if isinstance(t, tuple) else nr.ref(t)
             out.append({"target_record_type": "target table %s %s a record type in Planning" % (tgt, "now has" if b else "no longer has"),
                         "target_records": "target table %s now has %s record(s) in Planning (was %s)" % (tgt, b, a),
                         "target_in_scope": "target table %s is %s in scope" % (tgt, "now" if b else "no longer")}.get(what, "%s changed for %s" % (what, fname)))
@@ -463,9 +466,10 @@ def classify_table(res):
         if f.get("outcome") == "failed":
             err = f.get("attempt2_error") or f.get("attempt1_error") or ""
             c, fx = error_class(err, "create") if err else ("structural", "unknown")
-            causes.append(_cause(c, "field %s was refused" % f["field_name"], fx, codes_of(err)))
+            causes.append(_cause(c, "field %s was refused" % nr.ref(f["field_name"], f.get("field_id")), fx, codes_of(err)))
         if f.get("waiting_for"):
-            causes.append(_cause("waiting", "formula %s waits for %s" % (f["field_name"], ", ".join(f["waiting_for"])), "waiting"))
+            waits = [tuple(p) for p in f.get("waiting_for_tables") or []] or [(n, None) for n in f["waiting_for"]]
+            causes.append(_cause("waiting", "formula %s waits for %s" % (nr.ref(f["field_name"], f.get("field_id")), nr.refs(waits)), "waiting"))
     r = res.get("records") or {}
     by = {}
     for x in r.get("failures") or []:
@@ -489,20 +493,24 @@ def classify_links(res, in_scope, table_names):
     causes = []
     for row in res.get("reference_fields") or []:
         st, tgt = row.get("status"), row.get("target_table_id")
+        link = nr.ref(row["field_name"], row.get("field_id"))
+        target = nr.ref(table_names.get(tgt, tgt), tgt)
         if st == "blocked":
-            causes.append(_cause("needs_decision", "the direction of pair %s is not decided" % row["field_name"], "direction"))
+            p = row.get("pair")
+            pair = " (pair: %s in %s)" % (nr.ref(p["field_name"], p["field_id"]), nr.ref(p["table_name"], p["table_id"])) if p else ""
+            causes.append(_cause("needs_decision", "the direction of link %s%s is not decided" % (link, pair), "direction"))
         elif st == "waiting":
             if tgt not in in_scope:
-                causes.append(_cause("structural", "link %s points at %s, which is out of scope" % (row["field_name"], table_names.get(tgt, tgt)), "out_of_scope"))
+                causes.append(_cause("structural", "link %s points at %s, which is out of scope" % (link, target), "out_of_scope"))
             else:
-                causes.append(_cause("waiting", "link %s waits for the record type of %s" % (row["field_name"], table_names.get(tgt, tgt)), "waiting"))
+                causes.append(_cause("waiting", "link %s waits for the record type of %s" % (link, target), "waiting"))
         elif st == "failed":
             reason = row.get("reason") or ""
             if "reference fields, the most Planning allows" in reason:
-                causes.append(_cause("structural", "link %s: the record type already has %d reference fields, the most Planning allows" % (row["field_name"], pl.MAX_REFERENCE), "ref_cap"))
+                causes.append(_cause("structural", "link %s: the record type already has %d reference fields, the most Planning allows" % (link, pl.MAX_REFERENCE), "ref_cap"))
             else:
                 c, fx = error_class(reason, "create")
-                causes.append(_cause(c, "the reference field of link %s was refused" % row["field_name"], fx, codes_of(reason)))
+                causes.append(_cause(c, "the reference field of link %s was refused" % link, fx, codes_of(reason)))
     by = {}
     for x in res.get("failures") or []:
         reason = x.get("reason") or ""
@@ -514,16 +522,37 @@ def classify_links(res, in_scope, table_names):
             c, fx, what = "data", "extract", "are not in the saved record file"
         else:
             (c, fx), what = error_class(reason, "write"), "were refused"
-        e = by.setdefault((c, fx, what), {"n": 0, "codes": set()})
+        e = by.setdefault((c, fx, what), {"n": 0, "codes": set(), "fields": {}})
         e["n"] += 1
         e["codes"] |= set(codes_of(reason))
+        for f in x.get("fields") or []:
+            e["fields"][f["field_id"]] = f["field_name"]
     for (c, fx, what), e in sorted(by.items()):
-        causes.append(_cause(c, "%d record(s) %s" % (e["n"], what), fx, e["codes"]))
+        fields = sorted(e["fields"].items(), key=lambda kv: (kv[1].lower(), kv[0]))
+        setting = " while setting %s" % nr.refs((n, i) for i, n in fields) if fields and what == "were refused" else (" in %s" % nr.refs((n, i) for i, n in fields) if fields else "")
+        causes.append(_cause(c, "%d record(s) %s%s" % (e["n"], what, setting), fx, e["codes"]))
     cnt = res.get("counts") or {}
     if cnt.get("links_waiting") and not any(c["class"] == "waiting" for c in causes):
-        causes.append(_cause("waiting", "%d link(s) wait for records that are not in Planning yet" % cnt["links_waiting"], "waiting"))
+        causes.append(_cause("waiting", waiting_text(cnt["links_waiting"], res.get("waiting_by_field") or []), "waiting"))
     progress = bool(cnt.get("links_set") or cnt.get("reference_created"))
     return _verdict(causes, progress, res.get("cancelled")), causes
+
+
+# Why the links of one field wait, from the status of its reference field in the links pass (emergency_links: blocked, waiting, failed, or set and waiting for records).
+WAIT_WHY = {"blocked": "its pair direction is not decided", "waiting": "the record type of %s is not in Planning yet", "failed": "its reference field was refused"}
+
+
+def waiting_text(total, by_field):
+    """'6852 link(s) wait: 6800 in [Joinlist] (fld…) (its reference field was refused), 52 in [Owner] (fld…) (records of [Customers] (tbl…) are not in Planning yet)'.
+    Without a split by field (an older result), the plain total."""
+    if not by_field:
+        return "%d link(s) wait for records that are not in Planning yet" % total
+    parts = []
+    for f in by_field:
+        target = nr.ref(f["target_table_name"], f["target_table_id"])
+        why = WAIT_WHY.get(f["status"], "records of %s are not in Planning yet")
+        parts.append("%d in %s (%s)" % (f["links"], nr.ref(f["field_name"], f["field_id"]), why % target if "%s" in why else why))
+    return "%d link(s) wait: %s" % (total, ", ".join(parts))
 
 
 def classify_exception(e, action):
@@ -541,7 +570,7 @@ def classify_exception(e, action):
 
 
 def detail_of(causes):
-    return _clip("; ".join("%s: %s%s" % (c["class"], c["text"], " [%s]" % ", ".join(c["codes"]) if c["codes"] else "") for c in causes)) or None
+    return _clip("; ".join("%s: %s%s" % (c["class"], c["text"], nr.codes(c["codes"])) for c in causes)) or None
 
 
 # ------------------------------------------------------------------ the progress meter (two bars on the page: the current phase, and the whole run as known so far)
@@ -642,7 +671,7 @@ class Run(object):
         self.links = link_fields_of(conn, base_id, self.order)
         self.scoped, self.out_rows = out_of_scope(conn, base_id, self.order, self.names)
         self.field_names = {f["field_id"]: f["field_name"] for fs in self.links.values() for f in fs}
-        self.link_target_names = {f["field_id"]: self.names.get(f["linked_table_id"], f["linked_table_id"]) for fs in self.links.values() for f in fs}
+        self.link_target_names = {f["field_id"]: (self.names.get(f["linked_table_id"], f["linked_table_id"]), f["linked_table_id"]) for fs in self.links.values() for f in fs}
         self.run_id = None
         self.steps, self.timings, self.files = [], [], {}
         self.meter = Meter(clock, round_cap)
@@ -1012,7 +1041,7 @@ def plan(conn, base_id, stage, ws, extract_dir, ignore_memory=False, ledger=None
             item = {"table_id": t, "table_name": names.get(t, t), "action": action, "phase": PHASE_OF[action], "run": True, "reason": None, "changed": []}
             if last and last["fingerprint"] != fp:
                 item["changed"] = what_changed(json.loads(last["fingerprint_parts_json"]), parts, {f["field_id"]: f["field_name"] for f in links.get(t, [])},
-                                               {f["field_id"]: names.get(f["linked_table_id"], f["linked_table_id"]) for f in links.get(t, [])})
+                                               {f["field_id"]: (names.get(f["linked_table_id"], f["linked_table_id"]), f["linked_table_id"]) for f in links.get(t, [])})
             if not ignore_memory and last and last["outcome_class"] in MEMORY_CLASSES and last["fingerprint"] == fp:
                 item.update(run=False, reason="same inputs as the failed run %s (%s: %s)" % (last["run_id"], last["outcome_class"], last["detail"] or ""))
             elif parts["extract_sha256"] == "none":

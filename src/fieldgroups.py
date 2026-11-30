@@ -11,6 +11,7 @@ Merged members drop out of the name review and the duplicate checks; the survivo
 A group is a dict: {group_id, table_id, survivor_id, member_ids: [survivor first, then the merged ones in order], conflict_rule, reason, decided_by, decided_at}.
 """
 import fieldcompare as fc
+import namedrefs as nr
 
 MAX_MEMBERS = fc.MAX_FIELDS
 CONFLICT_RULES = ("review", "survivor_wins", "first_filled")
@@ -37,9 +38,9 @@ def validate_group(survivor_id, member_ids, fields_by_id, abandoned_ids=(), grou
         if not f:
             raise ValueError("One of those fields is not in this base.")
         if i in abandoned_ids:
-            raise ValueError("'%s' is abandoned; restore it first, or leave it out." % f["field_name"])
+            raise ValueError("%s is abandoned; restore it first, or leave it out." % nr.ref(f["field_name"], f.get("field_id")))
         if i in grouped_ids:
-            raise ValueError("'%s' is already in a consolidation group; dissolve that group first." % f["field_name"])
+            raise ValueError("%s is already in a consolidation group; dissolve that group first." % nr.ref(f["field_name"], f.get("field_id")))
     tables = {fields_by_id[i]["table_id"] for i in ids}
     if len(tables) != 1:
         raise ValueError("Only fields of the same table can be consolidated.")

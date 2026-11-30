@@ -31,7 +31,7 @@ check("the survivor must be a member", "survives" in (reason("z", ["a", "b"], FI
 check("it needs 2 to %d fields" % fg.MAX_MEMBERS, "between 2" in (reason("a", ["a"], FIELDS) or "") and "between 2" in (reason("a", ["a"] + ["f%d" % i for i in range(20)], FIELDS) or ""))
 check("every field must be in the base", "not in this base" in (reason("a", ["a", "nope"], FIELDS) or ""))
 check("only fields of one table can be consolidated", "same table" in (reason("a", ["a", "d"], FIELDS) or ""))
-check("an abandoned field cannot be a member, and the message names it", "'Telephone' is abandoned" in (reason("a", ["a", "b"], FIELDS, abandoned_ids={"b"}) or ""))
+check("an abandoned field cannot be a member, and the message names it", "[Telephone] (b) is abandoned" in (reason("a", ["a", "b"], FIELDS, abandoned_ids={"b"}) or ""))
 check("a field already in a group cannot be in another", "already in a consolidation group" in (reason("a", ["a", "b"], FIELDS, grouped_ids={"a"}) or ""))
 check("a table that is out of scope cannot have a group", "out of scope" in (reason("a", ["a", "b"], FIELDS, out_table_ids={"t1"}) or ""))
 check("an unknown conflict rule is refused; all three are accepted", "conflict rule" in (reason("a", ["a", "b"], FIELDS, conflict_rule="maybe") or "")

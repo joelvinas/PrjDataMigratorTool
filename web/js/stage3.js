@@ -230,7 +230,7 @@ function triggerCard() {
   if (t.trigger_type === "record_enters_view" || t.trigger_type === "form_submitted") {
     const views = [];
     for (const tb of baseTables()) if (!t.table_id || tb.table_id === t.table_id) for (const v of (tb.views || [])) if (!v.stale && (t.trigger_type === "record_enters_view" || v.view_type === "form")) views.push(v);
-    const vs = el("select", {}, el("option", { value: "", text: "(no view chosen)" }), views.map((v) => el("option", { value: v.view_id, text: v.view_name + " [" + v.view_type + "] " + v.view_id })));
+    const vs = el("select", {}, el("option", { value: "", text: "(no view chosen)" }), views.map((v) => el("option", { value: v.view_id, text: v.view_name + " (" + v.view_type + ", " + v.view_id + ")" })));
     vs.value = t.view_id || "";
     vs.addEventListener("change", () => { t.view_id = vs.value; markDirty(); });
     box.push(el("div", { class: "row" }, el("span", { class: "lbl-t", text: "View" }), vs));
@@ -505,7 +505,7 @@ async function loadSaved() {
   const sel = $("savedAutos"), keep = sel.value;
   clear(sel);
   if (!list.length) sel.appendChild(el("option", { value: "", text: base ? "(none recorded for this base yet)" : "(none recorded yet)" }));
-  list.forEach((a) => sel.appendChild(el("option", { value: a.automation_id, text: a.automation_name + " [" + a.automation_id + "] - " + a.versions + " version" + (a.versions > 1 ? "s" : "") })));
+  list.forEach((a) => sel.appendChild(el("option", { value: a.automation_id, text: a.automation_name + " (" + a.automation_id + ") - " + a.versions + " version" + (a.versions > 1 ? "s" : "") })));
   if (list.some((a) => a.automation_id === keep)) sel.value = keep;
   syncOpenVersions();
 }
@@ -560,7 +560,7 @@ async function runUsage() {
   const tb = $("usageTable").querySelector("tbody");
   clear(tb);
   for (const x of r.rows) {
-    tb.appendChild(el("tr", {}, el("td", { text: x.field_name + " [" + x.field_id + "]" }), el("td", { text: x.table_name }), el("td", { text: x.automation_name }),
+    tb.appendChild(el("tr", {}, el("td", {}, refEl(x.field_name, x.field_id)), el("td", { text: x.table_name }), el("td", { text: x.automation_name }),
       el("td", { class: "num", text: x.version_no }), el("td", { text: r.roles[x.role] || x.role }), el("td", { text: x.item_path + (x.item_title ? " " + x.item_title : "") }),
       el("td", { class: "settings", text: x.detail }), el("td", { text: x.workfront_dev_field_id }), el("td", { text: x.workfront_prod_field_id })));
   }
@@ -588,7 +588,7 @@ function writerDecisionCell(e, d) {
   sel.value = e.decision ? e.decision.decision : "";
   const save = el("button", { type: "button", text: e.decision ? "Change" : "Decide" });
   save.addEventListener("click", () => {
-    if (!sel.value) { setMsg("writersMessage", "Choose a decision for " + e.table_name + "." + e.field_name + " first.", "err"); return; }
+    if (!sel.value) { setMsg("writersMessage", "Choose a decision for " + refText(e.field_name, e.field_id) + " in " + refText(e.table_name, e.table_id) + " first.", "err"); return; }
     saveWriterDecision(e.field_id, sel.value, "Saved.");
   });
   const kids = [sel, save];

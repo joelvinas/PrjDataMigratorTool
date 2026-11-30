@@ -80,7 +80,7 @@ async function loadSchema() {
       if (t.primary_field_name) meta.push("Primary field: " + t.primary_field_name);
       if (t.description) meta.push("Description: " + t.description);
       if (t.views && t.views.length) meta.push("Views (" + t.views.length + "): " + t.views.map((v) =>
-        v.view_name + " [" + v.view_type + (v.visible_field_count === null ? "" : ", " + v.visible_field_count + " fields") + "]" + (v.stale ? " (no longer in source)" : "")).join("; "));
+        v.view_name + " (" + v.view_type + (v.visible_field_count === null ? "" : ", " + v.visible_field_count + " fields") + ")" + (v.stale ? " (no longer in source)" : "")).join("; "));
       else if (t.details_captured) meta.push("No views reported");
       if (t.discarded) meta.push("Discarded by " + (t.discarded_by || "?") + (t.discarded_at ? " on " + t.discarded_at : ""));
       const keep0 = !t.discarded;
@@ -133,8 +133,9 @@ function updateScopeVisibility() {
 }
 
 /* ---------- step 4: dependency graph ---------- */
+/* A note with a title and a list. Both may hold names written as the server writes them ("[Name] (ID)", see refText): they are shown through richText. */
 function note(kind, title, items) {
-  return el("div", { class: "note " + kind }, el("strong", { text: title }), items && items.length ? el("ul", {}, items.map((i) => el("li", { text: i }))) : null);
+  return el("div", { class: "note " + kind }, el("strong", {}, richText(title)), items && items.length ? el("ul", {}, items.map((i) => el("li", {}, richText(i)))) : null);
 }
 
 const MODE_HELP = {
@@ -260,14 +261,14 @@ function renderLinkDirections(r) {
   if (!r.available) { sum.appendChild(note("info", r.message || "Link directions are not available on this database.")); tbl.hidden = true; return; }
   const outs = r.out_of_scope_links || [];
   if (outs.length) sum.appendChild(note("warn", outs.length + " link field(s) point at a table a person set out of scope. They have no direction to decide and are not listed below: they are out of scope by proxy, never created and never set. Bring the table back into scope (Field names page, table names) to undo it.",
-    outs.map((o) => bracket(o.table_name) + "." + bracket(o.field_name) + " → " + bracket(o.linked_table_name) + ": " + o.decision)));
+    outs.map((o) => refText(o.field_name, o.field_id) + " in " + refText(o.table_name, o.table_id) + " links to " + refText(o.linked_table_name, o.linked_table_id) + ": " + o.decision)));
   const c = r.counts;
   if (!c.pairs) { sum.appendChild(note("info", "No link pairs between in-scope tables yet. Ingest the schema, then click \"Detect link pairs\".")); tbl.hidden = true; return; }
   const caps = $("linkCaps"); clear(caps);
   const hot = (r.connection_counts || []).filter((x) => x.status !== "ok");
-  const top = (r.connection_counts || []).slice(0, 3).map((x) => x.table_name + " " + x.links);
+  const top = (r.connection_counts || []).slice(0, 3).map((x) => refText(x.table_name, x.table_id) + " " + x.links);
   caps.appendChild(note(hot.some((x) => x.status === "over") ? "err" : hot.length ? "warn" : "info",
-    "Connection fields per table (Planning allows " + r.connection_cap + " per record type): " + (hot.length ? hot.map((x) => x.table_name + " has " + x.links + (x.status === "over" ? ", over the cap" : ", close to the cap")).join("; ") : "none is near the cap" + (top.length ? " (most: " + top.join(", ") + ")" : "")) +
+    "Connection fields per table (Planning allows " + r.connection_cap + " per record type): " + (hot.length ? hot.map((x) => refText(x.table_name, x.table_id) + " has " + x.links + (x.status === "over" ? ", over the cap" : ", close to the cap")).join("; ") : "none is near the cap" + (top.length ? " (most: " + top.join(", ") + ")" : "")) +
     ". Each side of a two-way pair counts on its own table. The loader sends no back reference, so no extra slot is used."));
   sum.appendChild(note(c.undecided ? "warn" : "ok", c.pairs + " link relationship(s) (" + c.two_way + " two-way, " + c.one_way + " one-way): " + c.undecided + " undecided, " + c.confirmed + " confirmed, " + c.automatic + " automatic." +
     (c.ambiguous ? " " + c.ambiguous + " ambiguous pair(s) that the schema cannot orient (one to one or many to many: " + Object.entries(c.ambiguous_by_type || {}).map((kv) => kv[1] + " " + kv[0].replace(/_/g, " ")).join(", ") + "), " + c.ambiguous_undecided + " still need a tiebreaker." : " No pair is ambiguous.") +
@@ -296,7 +297,7 @@ function renderLinkDirections(r) {
       needTie();
       const save = el("button", { type: "button", text: f.confirmed ? "Change" : "Confirm" });
       save.addEventListener("click", () => {
-        if (!typeSel.value) { setMsg("linkMessage", "Choose a direction for " + f.table_name + "." + f.field_name + " first.", "err"); return; }
+        if (!typeSel.value) { setMsg("linkMessage", "Choose a direction for " + refText(f.field_name, f.field_id) + " in " + refText(f.table_name, f.table_id) + " first.", "err"); return; }
         saveLink([{ field_id: f.field_id, relationship_type: typeSel.value, tiebreaker: tieSel.disabled ? null : tieSel.value }], "set from the page", "Saved.");
       });
       const kids = [save];
@@ -361,12 +362,12 @@ async function loadDepgraph() {
   }
   const dr = g.directions || {};
   if (dr.available && dr.undecided) notes.appendChild(note("warn", "This load order is provisional: " + dr.undecided + " of " + dr.pairs + " link pair(s) have no confirmed direction (see Link directions above). The schema build stays blocked until each is decided."));
-  if ((dr.automatic_chosen || []).length) notes.appendChild(note("warn", "Automatic pairs where nothing else settles the order: the tool picked one (the table that sorts first loads first). Confirm or change each.", dr.automatic_chosen.map((a) => a.table + " (" + a.fields.join(" / ") + ")")));
+  if ((dr.automatic_chosen || []).length) notes.appendChild(note("warn", "Automatic pairs where nothing else settles the order: the tool picked one (the table that sorts first loads first). Confirm or change each.", dr.automatic_chosen.map((a) => a.table + ": " + a.fields.join(" / "))));
   if ((dr.automatic_loops || []).length) notes.appendChild(note("err", "Automatic pairs that form a loop no decided direction breaks: a person must choose a direction on one of them", dr.automatic_loops.map((a) => a.fields.join(" / "))));
-  if (g.self_links.length) notes.appendChild(note("info", "Self-links (ignored for ordering)", g.self_links.map((s) => s.table_name + "." + s.field_name)));
+  if (g.self_links.length) notes.appendChild(note("info", "Self-links (ignored for ordering)", g.self_links.map((s) => refText(s.field_name, s.field_id) + " in " + refText(s.table_name, s.table_id))));
   if (g.out_of_scope_tables) notes.appendChild(note("info", g.out_of_scope_tables + " table(s) marked out of scope take no part in this order (discarded in step 3, or marked out on the Field names page)."));
-  if ((g.out_of_scope_links || []).length) notes.appendChild(note("warn", "Links to tables that are out of scope: a person decides whether to bring the table in or drop the field", g.out_of_scope_links.map((o) => o.table_name + "." + o.field_name + " → " + o.linked_table_name)));
-  if (g.unresolved_links.length) notes.appendChild(note("warn", "Links to tables that are not in the database (ingest the other base?)", g.unresolved_links.map((u) => u.table_name + "." + u.field_name + " → " + u.linked_table_id)));
+  if ((g.out_of_scope_links || []).length) notes.appendChild(note("warn", "Links to tables that are out of scope: a person decides whether to bring the table in or drop the field", g.out_of_scope_links.map((o) => refText(o.field_name, o.field_id) + " in " + refText(o.table_name, o.table_id) + " → " + refText(o.linked_table_name, o.linked_table_id))));
+  if (g.unresolved_links.length) notes.appendChild(note("warn", "Links to tables that are not in the database (ingest the other base?)", g.unresolved_links.map((u) => refText(u.field_name, u.field_id) + " in " + refText(u.table_name, u.table_id) + " → " + u.linked_table_id)));
 
   const selfTables = new Set(g.self_links.map((s) => s.table_id));
   const t = $("orderTable"), body = t.querySelector("tbody");
@@ -599,8 +600,8 @@ async function checkSelectValues() {
   const T = d.totals;
   setMsg("svSummary", T.fields + " select field(s) checked: " + T.fields_with_unmatched + " hold values that are not declared options (" + fmt(T.unmatched_values) + " value(s) in " + fmt(T.unmatched_records) + " record(s); " + fmt(T.near_matches) + " near match(es))." +
     (T.tables_not_checked ? " " + T.tables_not_checked + " table(s) not checked (no usable saved file)." : ""), T.fields_with_unmatched ? "err" : "");
-  d.not_checked.forEach((n) => sk.appendChild(el("p", { class: "hint", text: "Not checked: " + n.table_name + ". " + n.reason })));
-  d.tables.forEach((tb) => tb.notes.forEach((n) => sk.appendChild(el("p", { class: "hint", text: tb.table_name + ": " + n }))));
+  d.not_checked.forEach((n) => sk.appendChild(el("p", { class: "hint" }, richText("Not checked: " + refText(n.table_name, n.table_id) + ". " + n.reason))));
+  d.tables.forEach((tb) => tb.notes.forEach((n) => sk.appendChild(el("p", { class: "hint" }, richText(refText(tb.table_name, tb.table_id) + ": " + n)))));
 }
 
 async function registerRecords() {
@@ -616,7 +617,7 @@ async function registerRecords() {
   applySort("regTable");
   setMsg("regSummary", d.tables.length + " table(s) registered: " + fmt(d.totals.new) + " new record(s), " + fmt(d.totals.already) + " already registered. " + fmt(d.registered_total) + " record(s) registered for this base in all." +
     (d.not_registered.length ? " " + d.not_registered.length + " table(s) not registered (no usable saved file)." : ""), d.not_registered.length ? "warn" : "ok");
-  d.not_registered.forEach((n) => sk.appendChild(el("p", { class: "hint", text: "Not registered: " + n.table_name + ". " + n.reason })));
+  d.not_registered.forEach((n) => sk.appendChild(el("p", { class: "hint" }, richText("Not registered: " + refText(n.table_name, n.table_id) + ". " + n.reason))));
 }
 
 async function loadResults() {

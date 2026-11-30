@@ -18,6 +18,7 @@ import argparse, csv, io, os, pathlib, re, sqlite3, sys
 import datatypes as dt
 import fielddesc as fd
 import fieldnames as fn
+import namedrefs as nr
 
 COLUMNS = ("field_id", "old_name", "new_name", "new_label", "old_datatype", "new_datatype")
 # The import file's headers, matched ignoring case, spaces, underscores and hyphens. new_name feeds BOTH names; planning_name and core_name override it per target.
@@ -123,10 +124,10 @@ def parse_import(text, db_fields, other_base_ids=(), base_id=None):
                 f = by_id[hits[0]]
                 fid_note = fid
                 fid = f["field_id"]
-                prob("NAME_MATCH_ONLY", "warn", fid, "Row %d: %smatched on the trimmed name '%s'; the database name is '%s'. Check it is the same field." % (
-                    n, ("field_id '%s' is not in this base, so it was " % fid_note) if fid_note else "no field_id, so it was ", wanted, f["field_name"]))
+                prob("NAME_MATCH_ONLY", "warn", fid, "Row %d: %smatched on the trimmed name %s; the database name is %s. Check it is the same field." % (
+                    n, ("field_id %s is not in this base, so it was " % fid_note) if fid_note else "no field_id, so it was ", nr.ref(wanted), nr.ref(f["field_name"], fid)))
             elif len(hits) > 1:
-                prob("AMBIGUOUS_NAME", "error", fid, "Row %d: the name '%s' fits %d fields (%s); add the field_id." % (n, wanted, len(hits), ", ".join(sorted(hits))))
+                prob("AMBIGUOUS_NAME", "error", fid, "Row %d: the name %s fits %d fields (%s); add the field_id." % (n, nr.ref(wanted), len(hits), ", ".join(sorted(hits))))
                 continue
             elif not fid:
                 prob("BLANK_FIELD_ID", "error", "", "Row %d has no field_id and its name matches no field." % n)
@@ -140,9 +141,9 @@ def parse_import(text, db_fields, other_base_ids=(), base_id=None):
         seen.add(fid)
         if "old_name" in cols and get(row, "old_name") != f["field_name"]:
             if get(row, "old_name") == (f["field_name"] or "").strip():
-                prob("NAME_HAS_EDGE_SPACES", "info", fid, "The Airtable name is '%s' (with spaces at an end); the spreadsheet has it trimmed. They match." % f["field_name"])
+                prob("NAME_HAS_EDGE_SPACES", "info", fid, "The Airtable name is %s (with spaces at an end); the spreadsheet has it trimmed. They match." % nr.ref(f["field_name"], fid))
             else:
-                prob("OLD_NAME_MISMATCH", "warn", fid, "Spreadsheet says '%s'; the database has '%s'. The field may have been renamed in Airtable." % (get(row, "old_name"), f["field_name"]))
+                prob("OLD_NAME_MISMATCH", "warn", fid, "Spreadsheet says %s; the database has %s. The field may have been renamed in Airtable." % (nr.ref(get(row, "old_name")), nr.ref(f["field_name"], fid)))
         if "old_datatype" in cols and get(row, "old_datatype") and _norm_type(get(row, "old_datatype")) != _norm_type(f["data_type"]):
             prob("OLD_TYPE_MISMATCH", "warn", fid, "Spreadsheet says '%s'; the database has '%s'." % (get(row, "old_datatype"), f["data_type"]))
         both, lb = get(row, "new_name"), get(row, "new_label")
@@ -172,7 +173,7 @@ def parse_import(text, db_fields, other_base_ids=(), base_id=None):
                 if pair[0] == "RICH":
                     prob("CORE_RICH_BY_HAND", "info", fid, "A RICH Core field cannot be created through the API: it is stored, but the loader will refuse to create it. Create it by hand in the Custom Form interface.")
     for fid in sorted(set(by_id) - seen):
-        prob("MISSING_FROM_IMPORT", "warn", fid, "'%s' is in the database but not in the spreadsheet." % by_id[fid]["field_name"])
+        prob("MISSING_FROM_IMPORT", "warn", fid, "%s is in the database but not in the spreadsheet." % nr.ref(by_id[fid]["field_name"], fid))
     if other_rows:
         prob("OTHER_BASE", "info", "", "%d row%s belong%s to another base and %s ignored." % (other_rows, "" if other_rows == 1 else "s", "s" if other_rows == 1 else "", "was" if other_rows == 1 else "were"))
     return {"manual": manual, "target_types": target_types, "core_types": core_types, "problems": problems, "rows": len(seen)}
@@ -271,7 +272,7 @@ def build_reports(result, fields, imp=None, notes=(), descriptions=None, consoli
               "  violations by rule: " + (", ".join("%s=%d" % kv for kv in s[t]["rules"].items()) or "none"), ""]
     g = result.get("gate") or {"ready": True, "pending": [], "enforced": False}
     if not g["ready"]:
-        names = ", ".join("%s (%s)" % (result["tables"][t]["old"], t) for t in g["pending"])
+        names = nr.refs((result["tables"][t]["old"], t) for t in g["pending"])
         L[2:2] = (["BLOCKED: field review cannot start until every table name is approved. %d table(s) waiting: %s" % (len(g["pending"]), names), ""]
                   if g["enforced"] else
                   ["DRAFT: %d table name(s) are not approved yet, so swapped names below are proposals only: %s" % (len(g["pending"]), names), ""])

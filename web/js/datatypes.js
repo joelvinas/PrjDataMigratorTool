@@ -150,7 +150,7 @@ function renderFields() {
       x.proposed ? el("div", { class: "hint", text: "default: " + x.proposed.type + (x.proposed.display_type ? " / " + x.proposed.display_type : "") }) : el("div", { class: "hint", text: "no default" }),
       x.note ? el("div", { class: "hint", text: x.note }) : null);
     const save = (sys) => btn("Save " + sys, () => decide("/api/datatypes/apply", { system: sys, mode: "each", changes: [{ field_id: f.field_id, type: sys === "planning" ? pt.value : cd.value, display_type: sys === "core" ? cp.value : null }] },
-      "fieldsMessage", "Saved " + f.field_name + "."), { disabled: !D.R.ready });
+      "fieldsMessage", "Saved " + refText(f.field_name, f.field_id) + "."), { disabled: !D.R.ready });
     body.appendChild(el("tr", {}, el("td", { text: f.table_name }), el("td", {}, el("div", { text: f.field_name }), el("div", { class: "hint", text: f.field_id })), el("td", { text: f.airtable_type }),
       el("td", {}, pt, hint(f.planning), save("planning")), el("td", {}, cd, hint(f.core)), el("td", {}, cp, save("core")), decisionCell(f), el("td", {})));
   }

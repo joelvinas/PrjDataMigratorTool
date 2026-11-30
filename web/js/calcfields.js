@@ -89,12 +89,12 @@ function renderReport() {
 
   $("okCount").textContent = "(" + fmt(rep.counts.TRANSLATABLE) + ")";
   fillTable("okGrid", rep.translatable.map((d) => [td(d.push_order, "num"), td(d.field_name + " (" + d.field_id + ")"), td(d.target_name + (d.reuse_parameter_id ? " (shared, exists as " + d.reuse_parameter_id + ")" : "")),
-    td(d.data_type), td(d.display_type), code(d.source_formula), code(d.expression), td(d.reason),
+    td(d.data_type), td(d.display_type), code(d.source_formula), code(d.expression), richTd(d.reason),
     td(d.push_step && d.push_step !== "none" ? d.push_step + (d.push_error ? ": " + d.push_error : "") : (d.push_error ? "failed: " + d.push_error : ""))]));
   Object.keys(SECTIONS).forEach((s) => {
     const [grid, count] = SECTIONS[s], list = rep.blocked[s] || [];
     $(count).textContent = "(" + fmt(list.length) + ")";
-    fillTable(grid, list.map((d) => [td(d.field_name + " (" + d.field_id + ")"), code(d.source_formula), td(d.reason)]));
+    fillTable(grid, list.map((d) => [td(d.field_name + " (" + d.field_id + ")"), code(d.source_formula), richTd(d.reason)]));
   });
   fillTable("fnGrid", rep.functions.map((f) => [td(f.name), td(f.calls, "num"), td(f.formulas.length, "num"), td(f.translated ? "yes (provisional)" : "no: needs a rule, or has no verified equivalent")]));
 
@@ -176,7 +176,7 @@ async function uploadForms() {
     setMsg("formsMessage", e.message, "err");
     const body = $("formsProblemGrid").querySelector("tbody");
     clear(body);
-    (e.problems || []).forEach((p) => body.appendChild(el("tr", null, [td(p.row || "", "num"), td(p.column), td(p.message)])));
+    (e.problems || []).forEach((p) => body.appendChild(el("tr", null, [td(p.row || "", "num"), td(p.column), richTd(p.message)])));
     $("formsProblemWin").hidden = !(e.problems && e.problems.length);
     return;
   }
@@ -208,7 +208,8 @@ function renderJob() {
   setMsg("pushMsg", text, j.status === "done" && !(s.failed || []).length ? "ok" : "err");
   const notes = (s.form_notes || []);
   $("formNotes").hidden = !notes.length;
-  $("formNotes").textContent = notes.join(" ");
+  clear($("formNotes"));
+  $("formNotes").appendChild(richText(notes.join(" ")));
 }
 
 async function pollPush() {

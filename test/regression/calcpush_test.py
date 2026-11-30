@@ -179,7 +179,7 @@ for node in ast.walk(ast.parse(open(os.path.join(ROOT, "src", "calcpush.py"), en
         imported |= {a.name.split(".")[0] for a in node.names}
     elif isinstance(node, ast.ImportFrom):
         imported.add((node.module or "").split(".")[0])
-check("the push imports no HTTP library of its own and no random module", imported <= {"re", "sqlite3", "datetime", "calcpreflight", "workfronthttp"}, imported)
+check("the push imports no HTTP library of its own and no random module", imported <= {"re", "sqlite3", "datetime", "calcpreflight", "workfronthttp", "namedrefs"}, imported)
 
 conn.close(); shutil.rmtree(tmp, ignore_errors=True)
 print("OK" if ok else "FAILED")

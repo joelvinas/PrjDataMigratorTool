@@ -63,7 +63,7 @@ s, e = post("/api/lookups/assign", {"base_id": BASE, "field_ids": ["fldL02"], "l
 s, e = post("/api/lookups/assign", {"base_id": BASE, "actor": "JV", "field_ids": ["fldL02"], "list_name": "Places"}); check("a reason is required", s == 400 and "reason" in e["error"], e)
 s, e = post("/api/lookups/assign", A(field_ids=["fldL01"], list_name="Places")); check("a field that is not a select field is refused", s == 404 and "select field" in e["error"], e)
 s, e = post("/api/lookups/assign", A(field_ids=["fldL02"])); check("a list or a new name is required", s == 400 and "existing list" in e["error"], e)
-s, e = post("/api/lookups/assign", A(field_ids=["fldL02"], list_name="Orders")); check("a name equal to a table's name is refused", s == 400 and "table Orders" in e["error"], e)
+s, e = post("/api/lookups/assign", A(field_ids=["fldL02"], list_name="Orders")); check("a name equal to a table's name is refused", s == 400 and "table [Orders] (tblLk0000000001)" in e["error"], e)
 s, e = post("/api/lookups/assign", A(field_ids=["fldL02"], list_name="Plac_es!")); check("a name that breaks the Planning rules is refused, with a proposal", s == 400 and "naming rules" in e["error"] and "Proposed" in e["error"], e)
 s, rv = get("/api/lookups/review?base_id=" + BASE + "&threshold=5"); check("nothing was saved by the refusals", rv["lists"] == [] and rv["counts"]["authorized"] == 0)
 
@@ -74,14 +74,14 @@ check("two fields are authorized into one new list in one batch, and the review 
 lst = r["review"]["lists"][0]
 check("the list counts the different options across its fields, ignoring case and spacing", lst["name"] == "Places" and lst["option_count"] == 7 and len(lst["field_ids"]) == 2 and lst["field_names"] == ["Orders.Ship To", "Orders.Origin"], lst)
 lid = lst["list_id"]
-s, e = post("/api/lookups/assign", A(field_ids=["fldM02"], list_name="places")); check("a name equal to another list is refused ignoring case", s == 400 and "lookup list Places" in e["error"], e)
+s, e = post("/api/lookups/assign", A(field_ids=["fldM02"], list_name="places")); check("a name equal to another list is refused ignoring case", s == 400 and "lookup list [Places]" in e["error"], e)
 s, r = post("/api/lookups/assign", A(field_ids=["fldM02", "fldL02"], list_id=lid))
 check("a third field joins the existing list; a field already there is unchanged", s == 200 and not r["created"] and r["changed"] == 1 and r["unchanged"] == 1 and r["list_id"] == lid, r.get("error") or r)
 s, e = post("/api/lookups/assign", A(field_ids=["fldL03"], list_id=9999)); check("an unknown list is refused", s == 404, e)
 s, e = post("/api/lookups/delete", A(list_id=lid)); check("a list that fields still use cannot be deleted", s == 409 and "still use" in e["error"], e)
 s, r = post("/api/lookups/rename", A(list_id=lid, name="Locations"))
 check("a list can be renamed", s == 200 and r["review"]["lists"][0]["name"] == "Locations", r.get("error"))
-s, e = post("/api/lookups/rename", A(list_id=lid, name="Visits")); check("a rename to a table name is refused", s == 400 and "table Visits" in e["error"], e)
+s, e = post("/api/lookups/rename", A(list_id=lid, name="Visits")); check("a rename to a table name is refused", s == 400 and "table [Visits] (tblLk0000000002)" in e["error"], e)
 s, r = post("/api/lookups/unassign", A(field_ids=["fldL04", "fldL03"]))
 check("fields return to select fields; a field that never had a list is unchanged", s == 200 and r["changed"] == 1 and r["unchanged"] == 1 and {x["field_id"]: x for x in r["review"]["fields"]}["fldL04"]["list"] is None, r.get("error"))
 post("/api/lookups/unassign", A(field_ids=["fldL02", "fldM02"]))
