@@ -268,4 +268,5 @@ details.prune-group { border: 1px solid var(--line); border-radius: 6px; margin:
 details.prune-group > summary { cursor: pointer; padding: 4px 0; }
 details.prune-group > summary input[type=text] { margin-left: 8px; min-width: 22em; }
 textarea.prune-reason.needed { border: 2px solid var(--err); }
+td.formula { font-family: ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-word; max-width: 420px; }   /* recalc.js: formula text, shown as plain text */
 .filterbar { gap: 10px; align-items: center; flex-wrap: wrap; }

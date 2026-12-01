@@ -88,6 +88,39 @@ def status(rows, saved):
     return out
 
 
+CHOICE_COLUMNS = ["decision", "decided_by_level", "decided_by", "decided_at", "reason", "predates_change"]
+CSV_COLUMNS = rf.COLUMNS + CHOICE_COLUMNS
+CSV_NAME, OPEN_CSV_NAME = "recalc_candidates.csv", "rebuild_later_open.csv"
+
+
+def csv_dicts(status_rows):
+    """The rows of status() as dicts with CSV_COLUMNS, for migrationreports.csv_bytes. A choice never saved is written as the default, marked 'default (not saved)'."""
+    out = []
+    for r in status_rows:
+        d = {c: r.get(c, "") for c in rf.COLUMNS}
+        level = r.get("level") or ""
+        d.update(decision=r.get("decision") or "", decided_by_level=(level + " (not saved)") if level and not r.get("saved") else level, decided_by=r.get("decided_by") or "",
+                 decided_at=r.get("decided_at") or "", reason=r.get("reason") or "", predates_change="yes" if r.get("predates_change") else "")
+        out.append(d)
+    return out
+
+
+def counts(status_rows):
+    """{"classes": {class: n}, "decisions": {decision: n}, "links": n, "open": n, "predates": n} over the rows of status(), with every key present (zeros included)."""
+    cls = {k: 0 for k in (rf.ADDITIVE, rf.CHANGED, rf.NOT_REDUCIBLE)}
+    dec = {k: 0 for k in DECISIONS}
+    links = opened = predates = 0
+    for r in status_rows:
+        if not decidable(r):
+            links += 1
+            continue
+        cls[r["class"]] += 1
+        dec[r["decision"]] += 1
+        predates += 1 if r["predates_change"] else 0
+        opened += 1 if r["saved"] and r["decision"] == "rebuild_later" and not r["predates_change"] else 0
+    return {"classes": cls, "decisions": dec, "links": links, "open": opened, "predates": predates}
+
+
 def open_rebuild_later(rows, saved):
     """The decidable rows whose latest choice is rebuild later and whose formula has not changed since: the open list."""
     return [r for r in status(rows, saved) if r["saved"] and r["decision"] == "rebuild_later" and not r["predates_change"]]

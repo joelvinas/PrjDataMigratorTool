@@ -283,7 +283,7 @@ def candidates(scoped, fields, table_names=None, resolve=None, planning_name=Non
     """One row (a dict with COLUMNS) per field in `scoped` (scopecascade.compute), sorted by table name, field name and field ID.
     fields       {field_id: schema row (field_id, field_name, table_id, data_type, formula_text, result_type, linked_table_id, source_link_field_id, source_field_id)}
     resolve      resolve(table_id, name) -> the field ID of a {Name} reference in that table, or None
-    planning_name(kind, key) -> the field's Planning display name or None (planformula.translate's resolve)
+    planning_name(kind, key) -> the field's Planning display name or None (planformula.translate's resolve); a {Name} reference is resolved first and asked for by its ID
     planning_status(field_id) -> {"record_type_id", "field_id"} when the field exists in Planning, else None"""
     tnames = dict(table_names or {})
     for d in fields.values():
@@ -315,11 +315,12 @@ def candidates(scoped, fields, table_names=None, resolve=None, planning_name=Non
                 row["consequence"] = "The formula could not be read (%s), so the tool does not propose a remainder." % e
             if tree is not None:
                 res = lambda name, t=info["table_id"]: resolve(t, name)
+                pn = lambda kind, key, r=res: (planning_name("id", r(key)) if r(key) else None) if kind == "name" else planning_name(kind, key)   # a {Name} is named by its field
                 cls, rest, found = classify(tree, set(scoped), res)
                 lost_ids = found["lost"]
                 row["class"] = cls or NOT_REDUCIBLE
                 row["source_readable"] = render_readable(tree, label, res)
-                src = render_planning(tree, planning_name, d.get("result_type"))
+                src = render_planning(tree, pn, d.get("result_type"))
                 row["source_planning"], row["source_return_type"], row["source_planning_note"] = src["expression"], src["return_type"], src["note"]
                 if cls is None:                          # out of scope by proxy for a reason the tree does not show (an unresolved name): never guess
                     found["role"] = (None, "unresolved") if found["unresolved"] else (None, SHAPE)
@@ -327,7 +328,7 @@ def candidates(scoped, fields, table_names=None, resolve=None, planning_name=Non
                 row["consequence"] = consequence(row["class"], found, fields)
                 if rest is not None:
                     row["remainder_readable"] = render_readable(rest, label, res)
-                    rem = render_planning(rest, planning_name, d.get("result_type"))
+                    rem = render_planning(rest, pn, d.get("result_type"))
                     row["remainder_planning"], row["remainder_return_type"], row["remainder_planning_note"] = rem["expression"], rem["return_type"], rem["note"]
             row["formula_hash"] = formula_hash(text, lost_ids)
         elif info["kind"] == "link":

@@ -30,7 +30,7 @@ Each phase ends in one commit, after a green regression run, with the message sh
 - `src/recalcflag.py`, `calcparse.unparse`, and `test/regression/recalcflag_test.py` (51 checks, in the `names` suite).
 - Pure functions, with no database and no page.
 
-**Phase B: ledger draft and store. Built; migration 033 waits for the owner.**
+**Phase B: ledger draft and store. Committed (`7ef1032`); migration 033 waits for the owner.**
 - `sql/migration_033_add_recalc_decisions.sql`, in the style of 031 and 032, with the library text as comments. Not folded in.
 - `src/recalcstore.py`:
   - `ready(conn)`, `latest(conn, base_id)` and `status(rows, saved)`. A row never saved shows Drop with its default reason; a saved one shows who, when and why, and "predates a change" when its hash differs.
@@ -38,8 +38,8 @@ Each phase ends in one commit, after a green regression run, with the message sh
   - `open_rebuild_later(rows, saved)`.
 - `test/regression/recalcstore_test.py` (25 checks) runs the draft migration in a temp folder.
 
-**Phase C: on the Git-R-Done page, beside the prune.**
-- *Data.* `POST /api/prune/recalc` (read only, no Workfront call):
+**Phase C: on the Git-R-Done page, beside the prune. Built.** Endpoints: `POST /api/prune/recalc` (the rows with their choices), `POST /api/prune/recalc/save`, `GET /api/prune/recalc.csv`. `web/js/recalc.js` (a `STATIC` entry) draws the panel. Tests: `recalc_api_test.py` (21 checks, `loadtable` suite) and `recalc_ui_test.py` (13 checks, `loadtableui` suite).
+- *Data.* `POST /api/prune/recalc` (read only, no Workfront call; the save recomputes the rows itself and never trusts the copy on the page):
   - It computes the rows from `formula_catalog`.
   - "Created in Planning" comes from the open audit's candidates, or else from `load_id_map`.
   - It adds the latest decisions when 033 exists.

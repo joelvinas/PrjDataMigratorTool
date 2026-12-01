@@ -157,6 +157,17 @@
       <summary><strong>Read-only: not deletable here</strong> <span id="pruneReadOnlyCount"></span></summary>
       <div id="pruneReadOnlyBody"></div>
     </details>
+    <div id="recalcPanel" hidden>
+      <h3>Recalculation candidates</h3>
+      <p class="hint">These fields are out of scope by proxy, so they are not built. For each one: what it computed, which inputs are lost, what could be rebuilt from the inputs that remain, and what that rebuilt result would mean. Nothing here is sent to Workfront or created anywhere. Leave a box ticked to drop the field for good, or untick it to note that it should be rebuilt later (a reason is required).</p>
+      <div id="recalcLedger" class="banner warn" hidden></div>
+      <details class="readonly"><summary>Provisional until tested in DEV</summary><ul id="recalcNotes" class="hint"></ul></details>
+      <p id="recalcSummary" class="msg"></p>
+      <p id="recalcLive" class="msg" aria-live="polite"></p>
+      <div id="recalcGroups"></div>
+      <div class="row"><button id="recalcSave" type="button">Save recalculation choices</button> <a id="recalcCsv" href="#" download>Download recalc_candidates.csv</a></div>
+      <div id="recalcMsg" class="msg" aria-live="polite"></div>
+    </div>
     <div class="row"><button id="pruneToSign" type="button" class="primary">Next: sign off</button></div>
   </div>
 
@@ -208,5 +219,6 @@
 <script src="/common.js"></script>
 <script src="/emergency.js"></script>
 <script src="/prune.js"></script>
+<script src="/recalc.js"></script>
 </body>
 </html>

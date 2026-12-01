@@ -3,7 +3,8 @@
 
 Built from small section functions (SECTIONS), each taking the report data and returning HTML, so a section can be added without rewriting the others (the follow-on branch adds
 "Recalculation candidates" this way). Sections: the summary, who signed and when, the fields deleted with their rationale, the fields kept with the owner's reason, the failures
-by code, the re-read after the run, the read-only lists (fields this tool did not create, fields excluded another way, record types that remain) and the fingerprints.
+by code, the re-read after the run, the read-only lists (fields this tool did not create, fields excluded another way, record types that remain), the recalculation candidates
+(sec_recalc, when the data carries them) and the fingerprints.
 Table and field names, IDs, types, counts, decisions and error codes only: never a record value, a token or a header (every text passes redact() on the way out). It does not repeat
 the Git-R-Done reports. Long grids sit in a scrolling window that takes keyboard focus; sentences show names through namedrefs (bold, the ID folded away until clicked).
 """
@@ -133,7 +134,41 @@ def sec_fingerprint(d, R, H):
             "<span class=\"fp\">%s</span>.</p>" % (R(d["audit"]["fingerprint"]), R(d["signed_fingerprint"])))
 
 
-SECTIONS = [sec_summary, sec_signed, sec_deleted, sec_kept, sec_failures, sec_verify, sec_read_only, sec_fingerprint]
+RECALC_INTRO = ("Each field below is out of scope by proxy, so it is not built. This section shows what each one computed, which inputs are lost (and the decision that put them "
+                "out), what could be rebuilt from the inputs that remain, and what that rebuilt result would mean. A partial total always says so. Nothing here was sent to "
+                "Workfront or created anywhere: a remainder is text only. The choice is Drop (the default) or rebuild later, with who, when and why.")
+RECALC_CLASS = {"REDUCIBLE_ADDITIVE": "reducible: partial total", "REDUCIBLE_CHANGED_MEANING": "reducible: meaning changes", "NOT_REDUCIBLE": "not reducible", "": "broken link"}
+
+
+def _recalc_choice(r):
+    if not r.get("decision"):
+        return "none (safe to lose)"
+    text = "Drop" if r["decision"] == "drop" else "Rebuild later"
+    if not r.get("saved"):
+        return text + " (default, not saved)"
+    return text + (" (decision predates a change)" if r.get("predates_change") else "")
+
+
+def sec_recalc(d, R, H):
+    """Recalculation candidates (docs/RECALC_CANDIDATES_SPEC.md): one row per field that is out of scope by proxy, as it stood when the run ended. Formula text is plain text:
+    Table[Field] is never read as a bracketed name."""
+    rows = d.get("recalc")
+    if rows is None:
+        return ""
+    h = ["<h2>Recalculation candidates</h2><p>%s</p>" % _e(RECALC_INTRO)]
+    if d.get("recalc_notes"):
+        h.append("<p>Provisional until tested in DEV:</p><ul>%s</ul>" % "".join("<li>%s</li>" % R(n) for n in d["recalc_notes"]))
+    cells = [[R(r["table_name"]), R(r["field_name"]) + " (" + R(r["field_id"]) + ")", R(r["kind"]), R(RECALC_CLASS.get(r["class"], r["class"])), R(r["source_readable"]),
+              H(r["lost_inputs"]), R(r["remainder_readable"]), R(r["remainder_planning"] + (" (" + r["remainder_return_type"] + ")" if r["remainder_return_type"] else "")
+                                                               if r["remainder_planning"] else r["remainder_planning_note"]),
+              H(r["consequence"]), H(r["downstream_of"]), H(r["planning_status"]), R(_recalc_choice(r)), R(r.get("decided_by") or ""), R(r.get("decided_at") or ""), H(r.get("reason") or "")]
+             for r in rows]
+    h.append(_grid("Recalculation candidates", ["Table", "Field", "Kind", "Class", "Formula", "Lost inputs", "What could be rebuilt", "As Planning would be sent it",
+                                                "What it would mean", "Downstream of", "In Planning", "Choice", "By", "At", "Reason"], cells, 1600))
+    return "".join(h)
+
+
+SECTIONS = [sec_summary, sec_signed, sec_deleted, sec_kept, sec_failures, sec_verify, sec_read_only, sec_recalc, sec_fingerprint]
 
 
 def report_html(data, css, redact=lambda t: t, sections=None):
