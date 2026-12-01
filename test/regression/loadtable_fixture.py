@@ -20,7 +20,10 @@ class Fake(object):
         self.workspaces = {"wsDev": "Rehearsal Workspace", "wsProd": "Live Workspace"}      # a Workspace ID that is not here answers 404
         self.rtfields, self.primary = {}, {}                                                 # record type -> its fields (the five defaults Planning adds, then the created ones); its primary field ID
         self.rt_refuse, self.rt_deleted = None, []                                          # a record type DELETE answers this status (e.g. 403) while it is set; the IDs it deleted
+        self.field_delete_delay = 0.0                                                        # seconds a field DELETE waits before it is answered (outside the lock)
     def handle(self, m, path, body, auth):
+        if m == "DELETE" and "/v2/fields/" in path and self.field_delete_delay:
+            time.sleep(self.field_delete_delay)
         with self.lock:
             self.reqs.append((m, path, body))
             if self.reject:                                               # an expired token: refused, and not counted as a mistake of the app
