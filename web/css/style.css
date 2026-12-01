@@ -258,3 +258,14 @@ details.ref > summary:focus-visible { outline: 2px solid var(--accent, #2563eb);
 b.ref { font-weight: 700; }
 .refid { font-family: Consolas, monospace; user-select: all; -webkit-user-select: all; }
 code.errcode { font-size: 12px; }
+
+/* Prune stale fields (Git-R-Done): the three-step stepper, the table groups, a kept field whose reason is still missing */
+.stepper { display: flex; gap: 6px; list-style: none; padding: 0; margin: 8px 0; }
+.stepper li { padding: 4px 12px; border: 1px solid var(--line); border-radius: 14px; color: #555; }
+.stepper li.active { background: var(--accent, #1f4e8c); color: #fff; border-color: transparent; font-weight: 700; }
+.stepper li.done { background: #e7f3ec; color: #1d6b43; }
+details.prune-group { border: 1px solid var(--line); border-radius: 6px; margin: 8px 0; padding: 4px 10px; }
+details.prune-group > summary { cursor: pointer; padding: 4px 0; }
+details.prune-group > summary input[type=text] { margin-left: 8px; min-width: 22em; }
+textarea.prune-reason.needed { border: 2px solid var(--err); }
+.filterbar { gap: 10px; align-items: center; flex-wrap: wrap; }

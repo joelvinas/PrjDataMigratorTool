@@ -62,6 +62,8 @@ import workfronthttp
 import emergency
 import emergency_links
 import emergency_report
+import prunestale
+import prunestale_report
 import migrationreports
 import orchestrator
 import orchestrator_report
@@ -6203,6 +6205,9 @@ def _run_emergency_job(job):
         if job.kind == "links":
             _run_links_job(job, ctx, tr, secrets)
             return
+        if job.kind == "prune":
+            _run_prune_job(job, ctx, tr, secrets)
+            return
         if job.kind == "flush":
             with db(job.db_path) as conn:
                 res = tableflush.flush(conn, job.base, job.table_id, ctx.stage, ctx.ws, tr, True, extract_dir(), should_stop=job.cancel.is_set,
@@ -6422,6 +6427,139 @@ def api_emergency_report(q):
         data = f.read()
     ctype = "text/csv; charset=utf-8" if name.endswith(".csv") else "application/x-mimearchive"
     return (data, ctype, {"Content-Disposition": 'attachment; filename="%s"' % name})
+
+
+# --------------------------------------------------------------------------
+# Prune stale fields (on the Git-R-Done page; src/prunestale.py does the work, this is the HTTP and job layer). Step 1, the audit, sends GETs only and is kept in memory here (and in
+# prune_runs when migration 032 is applied); step 3 runs as a Git-R-Done job (kind "prune", the same slot, so Go, links, flush, reset, Re-key and Run everything refuse to start
+# while it runs, and status and Cancel are shared). Only dev and uat; the run needs the ledger, the person's name and initials, the sign-off tick and the Workspace ID as shown.
+# Names, IDs, types, counts, decisions and error codes reach the browser: never a record value, a token or Planning's error text.
+# --------------------------------------------------------------------------
+PRUNE_FILE_RE = re.compile(r"^[A-Za-z0-9_-]+\.mhtml$")
+PRUNE = {"audits": {}}               # run_id -> the audit the page reviews (the last few only)
+PRUNE_KEEP = 5
+PRUNE_TABLE = "(Prune stale fields)"
+
+
+def prune_out_dir():
+    return os.path.join(BASE_DIR, "out", "prune")
+
+
+def _pr_stage(src):
+    stage = _em_stage(src)
+    try:
+        prunestale.check_stage(stage)
+    except prunestale.PruneError as e:
+        raise AppError(e.message, e.status)
+    return stage
+
+
+def api_prune_setup(q):
+    """The stage menu, whether this stage may prune, whether the ledger exists (Run prune is disabled without it, and the page says why). Never a token."""
+    out = _em_stage_setup({"allowed_stages": list(prunestale.ALLOWED_STAGES), "stage_refused": None, "ledger_ready": False, "ledger_note": None}, q)
+    if out["stage"] not in prunestale.ALLOWED_STAGES:
+        out["stage_refused"] = prunestale.PRODUCTION_REFUSED if out["stage"] == "production" else "Prune stale fields runs on dev and uat only."
+    if STATE.get("db_path"):
+        with db() as conn:
+            out["ledger_ready"] = prunestale.ledger_ready(conn)
+    out["ledger_note"] = None if out["ledger_ready"] else prunestale.LEDGER_MISSING
+    return _lt_out(out)
+
+
+def api_prune_workspace(body):
+    """Prove the stage's token and Workspace with one read (as Run everything does); the page unlocks the audit only on success."""
+    stage = _pr_stage(body)
+    ctx = _lt_call(tableload.planning_context, CONFIG_PATH, stage, False)
+    tr = _lt_call(tableload.transport, ctx)
+    return _lt_out(tableload.workspace_status(ctx, tr))
+
+
+def api_prune_audit(body):
+    """Step 1: read-only. One read of each mapped record type and its fields; writes only the audit row of the ledger (when it exists)."""
+    base = _names_base(body)
+    stage = _pr_stage(body)
+    ctx = _em_context(False, stage)
+    tr = _lt_call(tableload.transport, ctx)
+    with db() as conn:
+        try:
+            a = prunestale.audit(conn, base, stage, ctx.ws, tr, run_id=prunestale.free_run_id(conn, PRUNE["audits"]))
+        except prunestale.PruneError as e:
+            raise AppError(e.message, e.status)
+        except emergency.EmergencyError as e:
+            raise AppError(e.message, e.status)
+        stored = prunestale.write_audit(conn, a)
+        ready = prunestale.ledger_ready(conn)
+    PRUNE["audits"][a["run_id"]] = a
+    for old in sorted(PRUNE["audits"])[:-PRUNE_KEEP]:
+        PRUNE["audits"].pop(old, None)
+    return _lt_out(dict(a, ledger_ready=ready, ledger_written=stored, ledger_note=None if ready else prunestale.LEDGER_MISSING))
+
+
+def api_prune_run(body):
+    """Steps 2 and 3: the owner's decisions and sign-off, then a background job that re-audits, refuses a stale approval, and deletes the approved fields one at a time."""
+    base = _names_base(body)
+    stage = _pr_stage(body)
+    name, initials = _ra_actor(body)
+    if body.get("approved") is not True:
+        raise AppError("Tick \"I reviewed this list and approve it\" first.")
+    ctx = _em_context(True, stage)
+    if str(body.get("workspace_id") or "") != ctx.ws:
+        raise AppError("Confirm the Workspace ID exactly as shown before anything is sent.")
+    a = PRUNE["audits"].get(str(body.get("run_id") or ""))
+    if not a or a["base_id"] != base or a["environment"] != stage or a["workspace_id"] != ctx.ws:
+        raise AppError("That audit is not open in this session for this base, stage and Workspace. Run the audit again.", 409)
+    secrets = _lt_secrets()
+    clean = lambda t: scrub(loadconfig.redact(t, secrets)) if t else t
+    with db() as conn:
+        if not prunestale.ledger_ready(conn):
+            raise AppError(prunestale.LEDGER_MISSING, 409)
+        if prunestale.already_run(conn, a["run_id"]):
+            raise AppError("The audit %s was already used for a run. Run a new audit." % a["run_id"], 409)
+        try:
+            decisions = prunestale.check_decisions(a, body.get("decisions"), clean)
+        except prunestale.PruneError as e:
+            raise AppError(e.message, e.status)
+    if not any(d["decision"] == "delete" for d in decisions):
+        raise AppError("Every proposed field is kept, so there is nothing to delete.")
+    _ra_refuse_if_running()
+    with _emjob_lock:
+        for cur, what in ((EMJOB["current"], "A Git-R-Done job"), (LOADJOB["current"], "A Load a table step"), (RKJOB["current"], "A re-key step")):
+            if cur and cur.status == "running":
+                raise AppError("%s is going. Wait for it or cancel it before pruning." % what, 409)
+        job = EmergencyJob(base, PRUNE_TABLE, ctx.ws, STATE["db_path"], kind="prune", stage=stage)
+        job.prune = {"audit": a, "decisions": decisions, "actor": (name, initials)}
+        EMJOB["current"] = job
+    threading.Thread(target=_run_emergency_job, args=(job,), daemon=True).start()
+    return {"started": True, "job_id": job.id}
+
+
+def _run_prune_job(job, ctx, tr, secrets):
+    redact = lambda t: scrub(loadconfig.redact(t, secrets))
+    clean = lambda t: redact(t) if t else t
+    p = job.prune
+    with db(job.db_path) as conn:
+        try:
+            res = prunestale.run(conn, p["audit"], p["decisions"], p["actor"], tr, should_stop=job.cancel.is_set, progress=job.set_progress, clean=clean)
+        except prunestale.PruneError as e:
+            raise AppError(e.message, e.status)
+    cfg, _problem = load_config()
+    data = dict(res, audit=p["audit"], base_id=job.base, base_name=next((b.get("name") for b in cfg["bases"] if b.get("baseId") == job.base), "") or "", stage=ctx.stage, workspace_id=ctx.ws)
+    job.files = [prunestale_report.write_report(data, prune_out_dir(), to_mhtml, REPORT_CSS, redact)]
+    job.result = _lt_out(dict(res, files=job.files))
+    job.status = "cancelled" if res.get("cancelled") else "done"
+
+
+def api_prune_report(q):
+    """One prune report file by plain name; never a path."""
+    name = (q.get("file") or [""])[0]
+    if not PRUNE_FILE_RE.match(name):
+        raise AppError("Not a report file name.", 404)
+    path = os.path.join(prune_out_dir(), name)
+    if not os.path.isfile(path):
+        raise AppError("That report file does not exist (it may have been deleted).", 404)
+    with open(path, "rb") as f:
+        data = f.read()
+    return (data, "application/x-mimearchive", {"Content-Disposition": 'attachment; filename="%s"' % name})
 
 
 # --------------------------------------------------------------------------
@@ -7579,7 +7717,7 @@ STATIC = {"/": ("pages/setup.html", HTML), "/setup": ("pages/setup.html", HTML),
           "/calcfields": ("pages/calcfields.html", HTML), "/calcfields.js": ("js/calcfields.js", JS),
           "/style.css": ("css/style.css", "text/css; charset=utf-8"),
           "/common.js": ("js/common.js", JS), "/setup.js": ("js/setup.js", JS),
-          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/runall.js": ("js/runall.js", JS), "/rekey.js": ("js/rekey.js", JS), "/reports.js": ("js/reports.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
+          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/prune.js": ("js/prune.js", JS), "/runall.js": ("js/runall.js", JS), "/rekey.js": ("js/rekey.js", JS), "/reports.js": ("js/reports.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
 REDIRECTS = {"/index.html": "/"}  # the old single page; Setup is the home page now
 
 GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/schema": api_schema_view,
@@ -7603,7 +7741,7 @@ GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/
               "/api/corefields/setup": api_corefields_setup, "/api/corefields/state": api_corefields_state, "/api/corefields/template.csv": api_corefields_template,
               "/api/corefields/crosswalk.csv": api_corefields_crosswalk, "/api/corefields/report": api_corefields_report,
               "/api/calcfields/setup": api_calcfields_setup, "/api/calcfields/forms/template.csv": api_calcfields_forms_template, "/api/calcfields/push/status": api_calcfields_push_status, "/api/calcfields/runs": api_calcfields_runs, "/api/calcfields/report": api_calcfields_report, "/api/calcfields/report.csv": api_calcfields_report_csv,
-              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
+              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/prune/setup": api_prune_setup, "/api/prune/report": api_prune_report, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
               "/api/reports/setup": api_reports_setup, "/api/reports/overview.html": api_reports_overview, "/api/reports/bundle.zip": api_reports_bundle}
 POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_create,
                "/api/schema/ingest": api_schema_ingest, "/api/schema/discard": api_schema_discard, "/api/depgraph/recompute": api_depgraph_recompute, "/api/links/directions/sync": api_link_directions_sync, "/api/records/register": api_records_register, "/api/core/object-type": api_core_object_type, "/api/core/parent": api_core_parent, "/api/field-writers/decide": api_field_writers_decide, "/api/field-writers/validate": api_field_writers_validate, "/api/links/directions/decide": api_link_directions_decide,
@@ -7612,7 +7750,7 @@ POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_creat
                "/api/calcfields/preflight": api_calcfields_preflight, "/api/calcfields/forms/upload": api_calcfields_forms_upload, "/api/calcfields/form/check": api_calcfields_form_check,
                "/api/calcfields/push": api_calcfields_push, "/api/calcfields/push/cancel": api_calcfields_push_cancel, "/api/calcfields/approve": api_calcfields_approve,
                "/api/corefields/scan": api_corefields_scan, "/api/corefields/create": api_corefields_create, "/api/corefields/reset": api_corefields_reset, "/api/corefields/cancel": api_corefields_cancel,
-               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
+               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
                "/api/forms/save": api_forms_save, "/api/forms/preview": api_forms_preview,
                "/api/automations/save": api_automations_save,
                "/api/names/preview": api_names_preview, "/api/datatypes/apply": api_datatypes_apply, "/api/lookups/assign": api_lookups_assign, "/api/lookups/unassign": api_lookups_unassign, "/api/lookups/rename": api_lookups_rename, "/api/lookups/delete": api_lookups_delete, "/api/datatypes/default": api_datatypes_default,

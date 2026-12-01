@@ -18,6 +18,8 @@ function applyGo() {
   $("stageSel").disabled = busy;
   $("btnReset").disabled = $("btnGo").disabled;
   $("btnFlush").disabled = $("btnGo").disabled || !selectedLoaded();
+  $("btnPrune").disabled = !(em.setup && em.setup.configured && baseNow() && stageNow()) || busy;      // prune works on the whole base, not the chosen table
+  if (typeof applyPrune === "function") applyPrune();
   $("btnForget").disabled = busy;
   $("btnLinksCheck").disabled = $("btnGo").disabled;
   $("btnLinks").disabled = $("btnGo").disabled || !(em.revisit && em.revisit.in_planning);
@@ -190,10 +192,13 @@ function renderJob(j) {
   const p = j.progress || {};
   $("progress").textContent = j.status === "running"
     ? (p.phase === "flush" ? "Deleting records: " + fmt(p.deleted || 0) + " deleted" + (p.failed ? ", " + fmt(p.failed) + " refused" : "")
+      : p.phase === "prune" ? "Deleting fields: " + fmt(p.done || 0) + " of " + fmt(p.total || 0) + (p.item ? " (" + p.table + ": " + p.item + ")" : "")
+      : p.phase === "reaudit" || p.phase === "audit" ? "Checking that nothing changed since the audit"
       : ({ fields: "Creating fields", records: "Loading records", links: "Setting links", reread: "Reading the table from Airtable", check: "Checking the records already in Planning" }[p.phase] || "Working") + (p.total ? ": " + fmt(p.done || 0) + " of " + fmt(p.total) : "") + (p.item && p.phase === "fields" ? " (" + p.item + ")" : "")) : "";
   if (j.status !== "running") {
     stopTimer();
-    if (j.kind === "flush") { $("resultCard").hidden = true; $("linksResultCard").hidden = true; showFlush(j); }
+    if (j.kind === "prune") { if (typeof pruneJobDone === "function") pruneJobDone(j); }
+    else if (j.kind === "flush") { $("resultCard").hidden = true; $("linksResultCard").hidden = true; showFlush(j); }
     else if (j.kind === "links") { $("resultCard").hidden = true; renderLinksResult(j); } else { $("linksResultCard").hidden = true; renderResult(j); }
     loadLinks().catch(() => {});
     refreshPicker().catch(() => {});
