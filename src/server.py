@@ -7765,7 +7765,24 @@ def _mr_facts(q):
         pairs = migrationreports.workspaces(conn)
         if not any(p["stage"] == stage and p["workspace_id"] == ws for p in pairs):
             raise AppError("No Git-R-Done record type is recorded for the Planning stage %s and Workspace %s. Pick one of the Workspaces listed on the page." % (stage or "(none)", ws or "(none)"))
-        return migrationreports.collect(conn, stage, ws, names, emergency_out_dir())
+        facts = migrationreports.collect(conn, stage, ws, names, emergency_out_dir())
+        facts["recalc"] = _mr_recalc(conn, stage, ws, [b["base_id"] for b in facts["bases"]])
+        return facts
+
+
+def _mr_recalc(conn, stage, ws, base_ids):
+    """The recalculation candidates of every base loaded into the Workspace, with their choices (computed each time; nothing is sent anywhere)."""
+    rows, decided = [], False
+    for base in sorted(set(base_ids)):
+        saved = recalcstore.latest(conn, base)
+        decided = decided or bool(saved)
+        try:
+            got = recalcstore.status(_recalc_rows(conn, base, stage, ws), saved)
+        except emergency.EmergencyError:
+            got = []
+        rows += [dict(r, base_id=base) for r in got]
+    opened = [r for r in rows if r.get("saved") and r["decision"] == "rebuild_later" and not r["predates_change"]]
+    return {"available": recalcstore.ready(conn), "rows": rows, "open": opened, "counts": recalcstore.counts(rows), "decided": decided}
 
 
 def _mr_name(stage, ws):
@@ -7796,7 +7813,7 @@ def api_reports_bundle(q):
         return (folder + "/" + re.search(r'filename="([^"]+)"', heads["Content-Disposition"]).group(1), body)
     entries = [take("1_Ingestion", api_export_field_options, {}), take("1_Ingestion", api_export_tables, {}), take("1_Ingestion", api_export_views, {}),
                take("1_Ingestion", api_export_profile, {}), take("1_Ingestion", api_export_attachment_stats, {}),
-               take("2_Load_order", api_report_mhtml, {"mode": [mode]})] + migrationreports.map_files(facts, redact) + migrationreports.runall_files(facts, redact, runall_out_dir())
+               take("2_Load_order", api_report_mhtml, {"mode": [mode]})] + migrationreports.map_files(facts, redact) + migrationreports.runall_files(facts, redact, runall_out_dir()) + migrationreports.recalc_files(facts, redact)
     notes = []
     for path, _data in entries:
         note = next((n for pat, n in migrationreports.FILE_NOTES if fnmatch.fnmatch(path, pat)), "")

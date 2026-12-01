@@ -38,7 +38,7 @@ Each phase ends in one commit, after a green regression run, with the message sh
   - `open_rebuild_later(rows, saved)`.
 - `test/regression/recalcstore_test.py` (25 checks) runs the draft migration in a temp folder.
 
-**Phase C: on the Git-R-Done page, beside the prune. Built.** Endpoints: `POST /api/prune/recalc` (the rows with their choices), `POST /api/prune/recalc/save`, `GET /api/prune/recalc.csv`. `web/js/recalc.js` (a `STATIC` entry) draws the panel. Tests: `recalc_api_test.py` (21 checks, `loadtable` suite) and `recalc_ui_test.py` (13 checks, `loadtableui` suite).
+**Phase C: on the Git-R-Done page, beside the prune. Committed.** Endpoints: `POST /api/prune/recalc` (the rows with their choices), `POST /api/prune/recalc/save`, `GET /api/prune/recalc.csv`. `web/js/recalc.js` (a `STATIC` entry) draws the panel. Tests: `recalc_api_test.py` (21 checks, `loadtable` suite) and `recalc_ui_test.py` (13 checks, `loadtableui` suite).
 - *Data.* `POST /api/prune/recalc` (read only, no Workfront call; the save recomputes the rows itself and never trusts the copy on the page):
   - It computes the rows from `formula_catalog`.
   - "Created in Planning" comes from the open audit's candidates, or else from `load_id_map`.
@@ -59,7 +59,7 @@ Each phase ends in one commit, after a green regression run, with the message sh
   - The provisional notes are listed once at the top of the section.
 - *CSV.* `GET /api/prune/recalc.csv` gives `recalc_candidates.csv`, built from `recalcflag.COLUMNS` plus the decision columns (decision, who, when, reason, predates a change).
 
-**Phase D: the `/reports` zip.**
+**Phase D: the `/reports` zip. Built.** The server adds `facts["recalc"]` (every base loaded into the Workspace); `migrationreports.recalc_files` writes it out with a `base_id` column, and the overview gains section 6 (the file list becomes 7).
 - `migrationreports.recalc_files(...)` adds `6_Recalculation_candidates/recalc_candidates.csv` and `rebuild_later_open.csv`.
 - They are added only when there is a candidate or a decision.
 - It also adds the `FILE_NOTES` entries and an overview section with counts by class and by decision.
@@ -165,4 +165,4 @@ Answered on 30 November 2026:
 5. **Spec open items 3 and 4.** A "rebuild later" decision never expires, and decisions are made only on Git-R-Done for now.
 6. **Q5, checkboxes.** Each candidate gets a Drop checkbox, ticked by default; unticking means rebuild later, with a reason. 033 records every candidate's choice, defaults included. The first save writes all of them, and later saves write only what changed. An untouched Drop gets a default reason the person may overwrite. The choices are saved from their own button and also when Run prune is pressed. `prune_item_id` is dropped.
 
-Open: none. Migration 033 needs the owner's approval before it is applied and folded in.
+Open: none. Migration 033 was approved by the owner on 1 December 2026; it is folded into the library, the embedded DDL and `apply_migrations.py` once the owner confirms it is applied.

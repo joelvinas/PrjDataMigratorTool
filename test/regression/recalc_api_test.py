@@ -4,7 +4,7 @@ Covers: the candidates come with their class, remainder and default choice and n
 the CSV still downloads; with it the first save writes every candidate (not the link), a second identical save writes nothing, an unticked box needs a reason, name and
 initials are required, production is refused; Run prune saves the choices first with the audit's run ID, and its report carries the section with formula text as plain
 text; no token or record value in any response, CSV, report or the server's log."""
-import csv, io, json, os, quopri, sqlite3, sys, time, urllib.error, urllib.request
+import csv, io, json, os, quopri, sqlite3, sys, time, urllib.error, urllib.request, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 B = "http://127.0.0.1:8765"
 ok = True
@@ -37,6 +37,10 @@ def poll(secs=30):
 conf = lambda t: {"table_id": t, "workspace_id": "wsDev"}
 ACTOR = {"actor_name": "Test Person", "actor_initials": "TP"}
 Q = {"base_id": BASE, "stage": "dev"}
+def bundle():
+    s, data, _h = call("GET", "/api/reports/bundle.zip?stage=dev&workspace_id=wsDev", raw=True)
+    z = zipfile.ZipFile(io.BytesIO(data))
+    return s, {n: z.read(n) for n in z.namelist()}
 
 orig = fx.set_config()
 try:
@@ -44,6 +48,8 @@ try:
     for t in ("tB", "tA"):
         post("/api/emergency/start", {"base_id": BASE, "table_id": t, "confirm": conf(t)}); poll()
     post("/api/emergency/links", {"base_id": BASE, "table_id": "tA", "send": True, "confirm": conf("tA")}); poll()
+    s, files = bundle()
+    check("the reports zip has no recalculation part while nothing is out of scope", s == 200 and not any(n.startswith("6_Recalculation_candidates/") for n in files), sorted(files))
     db = sqlite3.connect(DBF)
     extra = [("fA5", "Customer Score", "rollup", None, "number", "fA4", "fB1"),
              ("fA7", "Label", "formula", '{Order Name} & " - " & {Customer Score}', "singleLineText", None, None),
@@ -112,6 +118,20 @@ try:
     s, r = post("/api/prune/recalc", dict(Q, run_id=a["run_id"]))
     rows = {x["field_id"]: x for x in r["rows"]}
     check("after the run the choice shows who and when", rows["fA9"]["decision"] == "rebuild_later" and rows["fA9"]["decided_by"] == "Test Person (TP)", rows["fA9"])
+
+    # ---- 4. the Migration reports zip
+    s, files = bundle()
+    s2, files2 = bundle()
+    cand = list(csv.reader(io.StringIO(files.get("6_Recalculation_candidates/recalc_candidates.csv", b"").decode("utf-8-sig"))))
+    opened = list(csv.reader(io.StringIO(files.get("6_Recalculation_candidates/rebuild_later_open.csv", b"").decode("utf-8-sig"))))
+    check("the zip carries both CSVs, one row per candidate with the base, and the open rebuild-later list", s == 200 and len(cand) == 6 and cand[0][0] == "base_id"
+          and cand[1][0] == BASE and [r[cand[0].index("field_id")] for r in opened[1:]] == ["fA9"], (sorted(files), cand[:2], opened))
+    check("the recalculation CSVs are byte-identical across two builds", files["6_Recalculation_candidates/recalc_candidates.csv"] == files2["6_Recalculation_candidates/recalc_candidates.csv"]
+          and files["6_Recalculation_candidates/rebuild_later_open.csv"] == files2["6_Recalculation_candidates/rebuild_later_open.csv"])
+    ov = files["00_Overview.html"].decode("utf-8")
+    check("the overview counts the candidates by class and by choice and lists the files", "6. Recalculation candidates" in ov and "Rebuild later" in ov and "Reducible: partial total" in ov
+          and "7. What is in this bundle" in ov and "rebuild_later_open.csv" in ov)
+    seen.extend(v.decode("utf-8", "replace") for k, v in files.items() if k.endswith((".csv", ".html")))
 
     folder = os.path.join("out", "prune")
     alltext = "\n".join(seen) + "".join(open(os.path.join(folder, f), encoding="utf-8", errors="replace").read() for f in os.listdir(folder))

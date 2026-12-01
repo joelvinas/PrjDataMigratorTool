@@ -16,6 +16,7 @@ import re
 import zipfile
 
 import namedrefs as nr
+import recalcstore
 from html import escape
 
 STAGE_ORDER = ("dev", "uat", "production")
@@ -55,6 +56,9 @@ FILE_NOTES = (
     ("5_Run_everything/run_everything_runs.csv", "Every Run everything run on this Workspace: who started it, how it ended, rounds, time and tables done."),
     ("5_Run_everything/run_everything_steps.csv", "Every step of those runs: table, step, round, phase, outcome class, time, calls, counts and error codes."),
     ("5_Run_everything/*_report.mhtml", "The report of the latest Run everything run (open it in Edge or Chrome)."),
+    ("6_Recalculation_candidates/recalc_candidates.csv", "Every field out of scope by proxy: what it computed, what could be rebuilt from the inputs that remain, what that "
+                                                         "would mean, and the person's choice (Drop or rebuild later, who, when, why)."),
+    ("6_Recalculation_candidates/rebuild_later_open.csv", "The open rebuild-later list: fields whose latest choice is rebuild later and whose formula has not changed since."),
 )
 RUNALL_TABLES = ("orchestrator_runs", "orchestrator_events", "orchestrator_steps")
 RUNALL_RUN_COLUMNS = ["run_id", "run_at", "base_id", "resumed_from_run_id", "actor_name", "actor_initials", "ignore_memory", "status", "rounds_run", "round_cap", "seconds",
@@ -63,6 +67,9 @@ RUNALL_STEP_COLUMNS = ["run_id", "step_id", "round", "phase", "table_id", "table
                        "records_done", "records_waiting", "records_failed", "links_set", "links_waiting", "references_created", "error_codes", "detail", "skipped_because_run_id"]
 RUNALL_SEVERITY = ("needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled")
 RUNALL_ACTION = {"run_table": "Go (record type, fields, records)", "run_links": "Links pass"}
+RECALC_FOLDER = "6_Recalculation_candidates/"
+RECALC_COLUMNS = ["base_id"] + recalcstore.CSV_COLUMNS
+RECALC_CLASS_NAME = {"REDUCIBLE_ADDITIVE": "Reducible: partial total", "REDUCIBLE_CHANGED_MEANING": "Reducible: meaning changes", "NOT_REDUCIBLE": "Not reducible"}
 
 
 def _has(conn, name):
@@ -189,6 +196,17 @@ def runall_files(facts, redact=lambda t: t, report_dir=None):
         with open(os.path.join(report_dir, name), "rb") as f:
             out.append(("5_Run_everything/" + name, f.read()))
     return out
+
+
+def recalc_files(facts, redact=lambda t: t):
+    """[(path inside the zip, bytes)] of the recalculation part: nothing unless the Workspace's bases have a candidate or a saved choice. `facts["recalc"]` is filled by the
+    server ({available, rows: recalcstore.status rows with base_id, open, counts, decided}); this module only writes it out."""
+    rc = facts.get("recalc") or {}
+    if not rc.get("rows") and not rc.get("decided"):
+        return []
+    rows = [dict(d, base_id=r["base_id"]) for r, d in zip(rc["rows"], recalcstore.csv_dicts(rc["rows"]))]
+    opened = [dict(d, base_id=r["base_id"]) for r, d in zip(rc["open"], recalcstore.csv_dicts(rc["open"]))]
+    return [(RECALC_FOLDER + recalcstore.CSV_NAME, csv_bytes(RECALC_COLUMNS, rows, redact)), (RECALC_FOLDER + recalcstore.OPEN_CSV_NAME, csv_bytes(RECALC_COLUMNS, opened, redact))]
 
 
 def collect(conn, stage, workspace_id, base_names=None, runs_dir=None):
@@ -530,8 +548,26 @@ def overview_html(facts, css, generated_at, db_name="", files=(), redact=lambda 
         else:
             h.append('<p class="ok">Every step that ran on this Workspace is done.</p>')
 
+    rc = facts.get("recalc")
+    if rc is not None:
+        h.append("<h2>6. Recalculation candidates</h2>")
+        if not rc.get("rows") and not rc.get("decided"):
+            h.append("<p>No field of these bases is out of scope by proxy, so nothing needs recalculating.</p>")
+        else:
+            c = rc["counts"]
+            h.append("<p>Fields that rely on a table a person set out of scope are not built. For each one the tool shows what could be rebuilt from the inputs that remain "
+                     "and what that would mean (a partial total always says so); a person chooses Drop or rebuild later. Nothing was sent to Workfront. Every row is in "
+                     "<code>6_Recalculation_candidates/</code>.</p>")
+            h.append(_table(["Class", "Fields"], [[_td(_e(RECALC_CLASS_NAME[k])), _td(_n(v), "n")] for k, v in sorted(c["classes"].items())]
+                            + [[_td("Broken link, safe to lose"), _td(_n(c["links"]), "n")]], ("Fields",)))
+            h.append(_table(["Choice", "Fields"], [[_td("Drop"), _td(_n(c["decisions"]["drop"]), "n")], [_td("Rebuild later"), _td(_n(c["decisions"]["rebuild_later"]), "n")],
+                                                   [_td("Open rebuild-later list"), _td(_n(c["open"]), "n")], [_td("Saved choice predates a change"), _td(_n(c["predates"]), "gap" if c["predates"] else "n")]],
+                            ("Fields",)))
+            if not rc.get("available"):
+                h.append("<p>The choices ledger (migration 033) is not in this database, so every choice shown is the default (Drop) and none was saved.</p>")
+
     if files:
-        h.append("<h2>6. What is in this bundle</h2>")
+        h.append("<h2>7. What is in this bundle</h2>")
         h.append(_table(["File", "What it is"], [[_td(_code(p)), _td(_e(n))] for p, n in files]))
     h.append("</main></body></html>")
     return redact("".join(h))
