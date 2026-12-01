@@ -3,6 +3,7 @@
 no model, no randomness (a test checks the imports).
 
     parse(text) -> a tree of nodes             raises ParseError (with a character position) when the text is not a formula this parser knows
+    unparse(tree, ref_fn) -> text              the tree written back as formula text (parse(unparse(t)) == t); ref_fn writes each reference
 
 Nodes are tuples, so a tree compares and prints simply:
     ("num", "0.15")   ("str", "|")   ("ref", "fldXXX", "id" | "name")   ("ident", "TRUE")   ("call", "IF", [args])   ("bin", "+", left, right)   ("neg", operand)
@@ -123,6 +124,34 @@ def parse(text):
     if p.peek() is not None:
         raise ParseError("unexpected %s after the end of the formula" % p.peek().kind.lower(), p.peek().pos)
     return tree
+
+
+def _ref_text(node):
+    return "{" + node[1] + "}"
+
+
+def unparse(node, ref_fn=None, parent=0, right=False):
+    """A tree written back as formula text that parse() reads as the same tree. `ref_fn(node)` writes a reference (default {key}, Airtable's own form). Brackets are added only
+    where precedence needs them (a right operand of equal precedence gets them, since operators group left to right). A string is written in double quotes with \\ and " escaped."""
+    ref_fn = ref_fn or _ref_text
+    kind = node[0]
+    if kind == "num":
+        return node[1]
+    if kind == "str":
+        return '"' + node[1].replace("\\", "\\\\").replace('"', '\\"') + '"'
+    if kind == "ref":
+        return ref_fn(node)
+    if kind == "ident":
+        return node[1]
+    if kind == "neg":
+        inner = unparse(node[1], ref_fn, UNARY_PREC)         # a binary operand gets its brackets from the precedence rule
+        return "-(" + inner + ")" if node[1][0] == "neg" else "-" + inner
+    if kind == "call":
+        return node[1] + "(" + ", ".join(unparse(a, ref_fn) for a in node[2]) + ")"
+    op = node[1]
+    p = PREC[op]
+    text = unparse(node[2], ref_fn, p, False) + " " + op + " " + unparse(node[3], ref_fn, p, True)
+    return "(" + text + ")" if p < parent or (p == parent and right) else text
 
 
 def walk(node):
