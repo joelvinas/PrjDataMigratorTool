@@ -26,18 +26,17 @@ ledger, migration 032, is approved but not applied and not folded in. The branch
 
 Each phase ends in one commit, after a green regression run, with the message shown first.
 
-**Phase A: pure core. Built; not committed until the full suite passes.**
+**Phase A: pure core. Committed (`3febef1`).**
 - `src/recalcflag.py`, `calcparse.unparse`, and `test/regression/recalcflag_test.py` (51 checks, in the `names` suite).
 - Pure functions, with no database and no page.
 
-**Phase B: ledger draft. Waits for the owner.**
+**Phase B: ledger draft and store. Built; migration 033 waits for the owner.**
 - `sql/migration_033_add_recalc_decisions.sql`, in the style of 031 and 032, with the library text as comments. Not folded in.
 - `src/recalcstore.py`:
-  - `ready(conn)`.
-  - `latest(conn, base_id)`: the latest row per field, marked "predates a change" when its hash differs.
-  - `record(conn, ...)`: INSERT only. Name, initials and reason are required, and every text goes through the secret filter.
-  - `open_rebuild_later(conn, base_id, current_hashes)`.
-- Tests use a database made from the draft DDL in a temp folder.
+  - `ready(conn)`, `latest(conn, base_id)` and `status(rows, saved)`. A row never saved shows Drop with its default reason; a saved one shows who, when and why, and "predates a change" when its hash differs.
+  - `check_choices` and `save`: INSERT only, one transaction. Name and initials are required, and typed text goes through the secret filter. Production is refused.
+  - `open_rebuild_later(rows, saved)`.
+- `test/regression/recalcstore_test.py` (25 checks) runs the draft migration in a temp folder.
 
 **Phase C: on the Git-R-Done page, beside the prune.**
 - *Data.* `POST /api/prune/recalc` (read only, no Workfront call):
@@ -45,12 +44,15 @@ Each phase ends in one commit, after a green regression run, with the message sh
   - "Created in Planning" comes from the open audit's candidates, or else from `load_id_map`.
   - It adds the latest decisions when 033 exists.
   - The prune audit itself is not changed.
-- *Step 2.*
-  - A "Recalculation candidates" panel under the prune review, grouped by table, in a `tablewin` grid.
-  - Formula cells are shown as plain text (`textContent`), never through `richText`, because `Table[Field]` would be turned into a bold reference. Sentences do go through `richText`.
-  - Each formula and each lookup, rollup or count row has drop / rebuild later, a required reason and Save. Saving uses the Setup name and initials.
-  - Link rows have no control.
-  - Without 033 the controls are disabled, with the plain message, and the panel says decisions are not being saved.
+- *Step 2.* A "Recalculation candidates" panel under the prune review, using the same pattern as the prune's own checkboxes (owner, 30 November 2026):
+  - Grouped by table, in a `tablewin` grid.
+  - Each formula, lookup, rollup or count row has a **Drop** checkbox, ticked by default. Unticking means "rebuild later" and needs a typed reason. A ticked box carries the default reason ("Default: dropped with its out-of-scope source [Table] (tbl…)"), which the person may overwrite.
+  - A table checkbox sets all of a table's rows (level `table`). Changing one row sets level `field`; untouched rows stay `default`.
+  - Link rows have no checkbox.
+  - Formula cells are shown as plain text (`textContent`), never through `richText`, because `Table[Field]` would become a bold reference. Sentences do go through `richText`.
+  - **Save recalculation choices** (one button, using the Setup name and initials) saves every candidate on the first save, and after that only the rows whose choice, reason or formula changed.
+  - Run prune also saves the choices first, so both carry the audit's run ID.
+  - Without 033 the boxes are disabled, with the plain message, and the panel says the choices are not being saved.
 - *Prune report.*
   - `sec_recalc` goes into `SECTIONS`.
   - `_run_prune_job` adds the rows, computed as the run ends, to the report data.
@@ -125,7 +127,7 @@ check that the same input in any order gives byte-identical output.
 
 ## 3. Ledger draft (Phase B), shown to the owner and not applied
 
-`recalc_decisions` follows the spec's section 8, except as noted:
+Drafted as `sql/migration_033_add_recalc_decisions.sql`. `recalc_decisions` follows the spec's section 8, except as noted:
 - `decision_id` PK autoincrement; `decided_at` UTC.
 - `actor_name` and `actor_initials`: NOT NULL.
 - `base_id`, `table_id`, `field_id`.
@@ -133,7 +135,9 @@ check that the same input in any order gives byte-identical output.
 - `prune_run_id` TEXT, can be empty. **`prune_item_id` is dropped** (Q5).
 - `class` CHECK (ADDITIVE, CHANGED_MEANING, NOT_REDUCIBLE).
 - `decision` CHECK (drop, rebuild_later); `reason` NOT NULL, with a CHECK that the trimmed value is not empty.
-- `formula_hash`, `source_formula`, `remainder_readable`, `remainder_planning`.
+- **`decided_by_level`** CHECK (default, table, field), so the ledger tells a left-alone default from a person's choice.
+- `actor_name` and `actor_initials` also have a CHECK that the trimmed value is not empty.
+- `formula_hash`, `source_formula`, **`source_readable`** (a lookup's path, since it has no formula), `remainder_readable`, `remainder_planning`.
 - `created_at`.
 - An index on `(base_id, field_id, decision_id)`.
 - Append-only: the tool writes nothing but INSERT statements, and a test requires that.
@@ -159,11 +163,6 @@ Answered on 30 November 2026:
 3. **A, B, C, D.** C reads B and a field of its own table.
 4. **Plain broken links** get a CSV row (class empty, no decision).
 5. **Spec open items 3 and 4.** A "rebuild later" decision never expires, and decisions are made only on Git-R-Done for now.
+6. **Q5, checkboxes.** Each candidate gets a Drop checkbox, ticked by default; unticking means rebuild later, with a reason. 033 records every candidate's choice, defaults included. The first save writes all of them, and later saves write only what changed. An untouched Drop gets a default reason the person may overwrite. The choices are saved from their own button and also when Run prune is pressed. `prune_item_id` is dropped.
 
-Open:
-- **Q5. When a decision is saved.** The spec says decisions are saved at sign-off with the prune run. On `main`:
-  - a sign-off is only written when a run starts, and only with 032 applied;
-  - no prune item ID exists until the field's outcome is final;
-  - most recalculation candidates were never created in Planning, so they are never in a prune run at all.
-
-  Proposal: each decision is saved on its own (Save beside it, needing only 033). It records the open audit's run ID when there is one, and drops `prune_item_id`. Agree, or keep the spec's coupling to sign-off?
+Open: none. Migration 033 needs the owner's approval before it is applied and folded in.

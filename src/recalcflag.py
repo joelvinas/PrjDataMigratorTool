@@ -32,7 +32,7 @@ OP_ROLE = {"*": ("a factor", "a factor"), "/": ("the numerator of a division", "
 CAUSE_ORDER = ("deduction", "within", "text")          # a lost input with several causes is described by the first one in this order
 COLUMNS = ["table_id", "table_name", "field_id", "field_name", "kind", "class", "source_readable", "source_planning", "source_return_type", "source_planning_note",
            "lost_inputs", "remainder_readable", "remainder_planning", "remainder_return_type", "remainder_planning_note", "consequence", "downstream_of_id", "downstream_of",
-           "planning_status", "formula_hash", "notes"]
+           "planning_status", "formula_hash", "out_of_scope_tables", "notes"]
 
 
 # ------------------------------------------------------------------ classification
@@ -303,8 +303,10 @@ def candidates(scoped, fields, table_names=None, resolve=None, planning_name=Non
             row["downstream_of"] = nr.ref(scoped[parent]["field_name"] if parent in scoped else parent, parent)
         lost_ids = [fid] if info["kind"] != "formula" else []
         origin = _origin_text(info)
+        row["out_of_scope_tables"] = origin
         if info["kind"] == "formula":
             text = d.get("formula_text") or ""
+            row["source_formula"] = text                  # the Airtable text, kept for the ledger (not a CSV column: the readable form is)
             try:
                 tree = cp.parse(text)
             except cp.ParseError as e:
