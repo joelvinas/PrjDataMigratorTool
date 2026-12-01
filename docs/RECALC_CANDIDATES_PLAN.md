@@ -59,13 +59,13 @@ Each phase ends in one commit, after a green regression run, with the message sh
   - The provisional notes are listed once at the top of the section.
 - *CSV.* `GET /api/prune/recalc.csv` gives `recalc_candidates.csv`, built from `recalcflag.COLUMNS` plus the decision columns (decision, who, when, reason, predates a change).
 
-**Phase D: the `/reports` zip. Built.** The server adds `facts["recalc"]` (every base loaded into the Workspace); `migrationreports.recalc_files` writes it out with a `base_id` column, and the overview gains section 6 (the file list becomes 7).
+**Phase D: the `/reports` zip. Committed.** The server adds `facts["recalc"]` (every base loaded into the Workspace); `migrationreports.recalc_files` writes it out with a `base_id` column, and the overview gains section 6 (the file list becomes 7).
 - `migrationreports.recalc_files(...)` adds `6_Recalculation_candidates/recalc_candidates.csv` and `rebuild_later_open.csv`.
 - They are added only when there is a candidate or a decision.
 - It also adds the `FILE_NOTES` entries and an overview section with counts by class and by decision.
 - Fixed timestamps; two builds must be byte-identical.
 
-**Phase E: docs.** Update the README, a CLAUDE.md bullet (decisions in force, and that this branch never sends anything to Workfront), and docs/LOADER_PLAN.md.
+**Phase E: docs. Done.** Update the README, a CLAUDE.md bullet (decisions in force, and that this branch never sends anything to Workfront), and docs/LOADER_PLAN.md.
 
 ## 2. `recalcflag.py` (Phase A, as built)
 
