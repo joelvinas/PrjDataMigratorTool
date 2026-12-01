@@ -64,6 +64,8 @@ import emergency_links
 import emergency_report
 import prunestale
 import prunestale_report
+import recalcflag
+import recalcstore
 import migrationreports
 import orchestrator
 import orchestrator_report
@@ -6521,6 +6523,10 @@ def api_prune_run(body):
             raise AppError(e.message, e.status)
     if not any(d["decision"] == "delete" for d in decisions):
         raise AppError("Every proposed field is kept, so there is nothing to delete.")
+    if body.get("choices") is not None:                 # the recalculation choices on the page are saved first, with this audit's run ID
+        with db() as conn:
+            if recalcstore.ready(conn):
+                _recalc_save(conn, body, base, stage, ctx.ws, a["run_id"], (name, initials))
     _ra_refuse_if_running()
     with _emjob_lock:
         for cur, what in ((EMJOB["current"], "A Git-R-Done job"), (LOADJOB["current"], "A Load a table step"), (RKJOB["current"], "A re-key step")):
@@ -6543,7 +6549,9 @@ def _run_prune_job(job, ctx, tr, secrets):
         except prunestale.PruneError as e:
             raise AppError(e.message, e.status)
     cfg, _problem = load_config()
-    data = dict(res, audit=p["audit"], base_id=job.base, base_name=next((b.get("name") for b in cfg["bases"] if b.get("baseId") == job.base), "") or "", stage=ctx.stage, workspace_id=ctx.ws)
+    with db(job.db_path) as conn:                        # the recalculation candidates as they stand when the run ends, for the report's own section
+        recalc = recalcstore.status(_recalc_rows(conn, job.base, ctx.stage, ctx.ws, p["audit"]["run_id"]), recalcstore.latest(conn, job.base))
+    data = dict(res, recalc=recalc, recalc_notes=recalcflag.provisional_notes(), audit=p["audit"], base_id=job.base, base_name=next((b.get("name") for b in cfg["bases"] if b.get("baseId") == job.base), "") or "", stage=ctx.stage, workspace_id=ctx.ws)
     job.files = [prunestale_report.write_report(data, prune_out_dir(), to_mhtml, REPORT_CSS, redact)]
     job.result = _lt_out(dict(res, files=job.files))
     job.status = "cancelled" if res.get("cancelled") else "done"
@@ -6560,6 +6568,99 @@ def api_prune_report(q):
     with open(path, "rb") as f:
         data = f.read()
     return (data, "application/x-mimearchive", {"Content-Disposition": 'attachment; filename="%s"' % name})
+
+
+# --------------------------------------------------------------------------
+# Recalculation candidates (beside Prune stale fields on the Git-R-Done page; src/recalcflag.py classifies, src/recalcstore.py keeps the choices). For each field that is out of
+# scope by proxy: what it computed, what could be rebuilt from the inputs that remain, and a Drop box (ticked by default; unticked = rebuild later, with a reason). Computed each
+# time from the schema and the scope decisions; NO Workfront call and nothing is created anywhere. The choices go to migration 033 (recalc_decisions) when it is applied; until
+# then the boxes are disabled and the page says so. Names, IDs, formula text, classes and choices only reach the browser: never a record value or a token.
+# --------------------------------------------------------------------------
+def _recalc_rows(conn, base, stage, ws, run_id=None):
+    """The candidate rows of the base, with "created in Planning" from the open prune audit (when it names the field) or else from this tool's map for the stage and Workspace."""
+    cat = emergency.formula_catalog(conn, base)
+    scoped = cat.out_of_scope
+    if not scoped:
+        return []
+    made, rts = {}, {}
+    for r in conn.execute("SELECT kind, airtable_field_id, table_id, workfront_id FROM load_id_map WHERE system='planning' AND status='created' AND workfront_id IS NOT NULL "
+                          "AND environment=? AND workspace_key=? AND base_id=? AND kind IN ('field','record_type') ORDER BY kind, temp_id", (stage, ws or "", base)):
+        if r[0] == "record_type" and r[2]:
+            rts[r[2]] = r[3]
+        elif r[0] == "field" and r[1]:
+            made[r[1]] = {"record_type_id": None, "field_id": r[3], "table_id": r[2]}
+    for m in made.values():
+        m["record_type_id"] = rts.get(m.pop("table_id"))
+    a = PRUNE["audits"].get(run_id or "")
+    if a and a["base_id"] == base and a["environment"] == stage and a["workspace_id"] == ws:
+        for c in a["candidates"]:
+            made[c["source_field_id"]] = {"record_type_id": c["record_type_id"], "field_id": c["planning_field_id"]}
+    approved = {r[0]: r[1] for r in conn.execute("SELECT airtable_field_id, planning_name FROM field_names WHERE planning_name_status='approved' AND planning_name IS NOT NULL")}
+    present = cat.present_from_map(conn, stage, ws)
+
+    def planning_name(kind, key):                        # the name the field has in Planning, else the name this tool would give it; None for a field that is itself lost
+        fid = key if kind == "id" else None
+        if not fid or fid in scoped or fid not in cat.f:
+            return None
+        return present.get(fid) or approved.get(fid) or cat.f[fid]["field_name"]
+    return recalcflag.candidates(scoped, cat.f, cat.tables, cat.id_by_name, planning_name, made.get)
+
+
+def _recalc_open(body):
+    base = _names_base(body)
+    stage = _pr_stage(body)
+    ctx = _em_context(False, stage)
+    run_id = body.get("run_id")
+    run_id = (run_id[0] if isinstance(run_id, list) and run_id else run_id) or None
+    return base, stage, ctx, (str(run_id) if run_id else None)
+
+
+def _recalc_view(conn, base, stage, ws, run_id):
+    rows = _recalc_rows(conn, base, stage, ws, run_id)
+    ready = recalcstore.ready(conn)
+    return recalcstore.status(rows, recalcstore.latest(conn, base)), ready
+
+
+def api_prune_recalc(body):
+    """The recalculation candidates of the base with each one's current choice. Read only: no Workfront call."""
+    base, stage, ctx, run_id = _recalc_open(body)
+    with db() as conn:
+        try:
+            rows, ready = _recalc_view(conn, base, stage, ctx.ws, run_id)
+        except emergency.EmergencyError as e:
+            raise AppError(e.message, e.status)
+    return _lt_out({"rows": rows, "counts": recalcstore.counts(rows), "ledger_ready": ready, "ledger_note": None if ready else recalcstore.NOT_READY,
+                    "provisional": recalcflag.provisional_notes(), "run_id": run_id, "workspace_id": ctx.ws})
+
+
+def _recalc_save(conn, body, base, stage, ws, run_id, actor):
+    secrets = _lt_secrets()
+    clean = lambda t: scrub(loadconfig.redact(t, secrets)) if t else t
+    rows = _recalc_rows(conn, base, stage, ws, run_id)              # recomputed here: the copy of the rows on the page is never trusted
+    try:
+        return recalcstore.save(conn, base, stage, ws, rows, body.get("choices"), actor, prune_run_id=run_id if run_id in PRUNE["audits"] else None, clean=clean)
+    except recalcstore.RecalcError as e:
+        raise AppError(e.message, e.status)
+
+
+def api_prune_recalc_save(body):
+    """Save the choices: every candidate on the first save, then only what changed. Needs migration 033, the person's name and initials, and dev or uat."""
+    base, stage, ctx, run_id = _recalc_open(body)
+    actor = _ra_actor(body)
+    with db() as conn:
+        res = _recalc_save(conn, body, base, stage, ctx.ws, run_id, actor)
+        rows, ready = _recalc_view(conn, base, stage, ctx.ws, run_id)
+    return _lt_out(dict(res, rows=rows, counts=recalcstore.counts(rows), ledger_ready=ready))
+
+
+def api_prune_recalc_csv(q):
+    """recalc_candidates.csv: one row per candidate with every column and the current choice (names, IDs, formula text, classes and choices only)."""
+    base, stage, ctx, run_id = _recalc_open(q)
+    with db() as conn:
+        rows, _ready = _recalc_view(conn, base, stage, ctx.ws, run_id)
+    secrets = _lt_secrets()
+    data = migrationreports.csv_bytes(recalcstore.CSV_COLUMNS, recalcstore.csv_dicts(rows), lambda t: loadconfig.redact(t, secrets))
+    return (data, "text/csv; charset=utf-8", {"Content-Disposition": 'attachment; filename="%s"' % recalcstore.CSV_NAME})
 
 
 # --------------------------------------------------------------------------
@@ -7664,7 +7765,24 @@ def _mr_facts(q):
         pairs = migrationreports.workspaces(conn)
         if not any(p["stage"] == stage and p["workspace_id"] == ws for p in pairs):
             raise AppError("No Git-R-Done record type is recorded for the Planning stage %s and Workspace %s. Pick one of the Workspaces listed on the page." % (stage or "(none)", ws or "(none)"))
-        return migrationreports.collect(conn, stage, ws, names, emergency_out_dir())
+        facts = migrationreports.collect(conn, stage, ws, names, emergency_out_dir())
+        facts["recalc"] = _mr_recalc(conn, stage, ws, [b["base_id"] for b in facts["bases"]])
+        return facts
+
+
+def _mr_recalc(conn, stage, ws, base_ids):
+    """The recalculation candidates of every base loaded into the Workspace, with their choices (computed each time; nothing is sent anywhere)."""
+    rows, decided = [], False
+    for base in sorted(set(base_ids)):
+        saved = recalcstore.latest(conn, base)
+        decided = decided or bool(saved)
+        try:
+            got = recalcstore.status(_recalc_rows(conn, base, stage, ws), saved)
+        except emergency.EmergencyError:
+            got = []
+        rows += [dict(r, base_id=base) for r in got]
+    opened = [r for r in rows if r.get("saved") and r["decision"] == "rebuild_later" and not r["predates_change"]]
+    return {"available": recalcstore.ready(conn), "rows": rows, "open": opened, "counts": recalcstore.counts(rows), "decided": decided}
 
 
 def _mr_name(stage, ws):
@@ -7695,7 +7813,7 @@ def api_reports_bundle(q):
         return (folder + "/" + re.search(r'filename="([^"]+)"', heads["Content-Disposition"]).group(1), body)
     entries = [take("1_Ingestion", api_export_field_options, {}), take("1_Ingestion", api_export_tables, {}), take("1_Ingestion", api_export_views, {}),
                take("1_Ingestion", api_export_profile, {}), take("1_Ingestion", api_export_attachment_stats, {}),
-               take("2_Load_order", api_report_mhtml, {"mode": [mode]})] + migrationreports.map_files(facts, redact) + migrationreports.runall_files(facts, redact, runall_out_dir())
+               take("2_Load_order", api_report_mhtml, {"mode": [mode]})] + migrationreports.map_files(facts, redact) + migrationreports.runall_files(facts, redact, runall_out_dir()) + migrationreports.recalc_files(facts, redact)
     notes = []
     for path, _data in entries:
         note = next((n for pat, n in migrationreports.FILE_NOTES if fnmatch.fnmatch(path, pat)), "")
@@ -7717,7 +7835,7 @@ STATIC = {"/": ("pages/setup.html", HTML), "/setup": ("pages/setup.html", HTML),
           "/calcfields": ("pages/calcfields.html", HTML), "/calcfields.js": ("js/calcfields.js", JS),
           "/style.css": ("css/style.css", "text/css; charset=utf-8"),
           "/common.js": ("js/common.js", JS), "/setup.js": ("js/setup.js", JS),
-          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/prune.js": ("js/prune.js", JS), "/runall.js": ("js/runall.js", JS), "/rekey.js": ("js/rekey.js", JS), "/reports.js": ("js/reports.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
+          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/prune.js": ("js/prune.js", JS), "/recalc.js": ("js/recalc.js", JS), "/runall.js": ("js/runall.js", JS), "/rekey.js": ("js/rekey.js", JS), "/reports.js": ("js/reports.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
 REDIRECTS = {"/index.html": "/"}  # the old single page; Setup is the home page now
 
 GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/schema": api_schema_view,
@@ -7741,7 +7859,7 @@ GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/
               "/api/corefields/setup": api_corefields_setup, "/api/corefields/state": api_corefields_state, "/api/corefields/template.csv": api_corefields_template,
               "/api/corefields/crosswalk.csv": api_corefields_crosswalk, "/api/corefields/report": api_corefields_report,
               "/api/calcfields/setup": api_calcfields_setup, "/api/calcfields/forms/template.csv": api_calcfields_forms_template, "/api/calcfields/push/status": api_calcfields_push_status, "/api/calcfields/runs": api_calcfields_runs, "/api/calcfields/report": api_calcfields_report, "/api/calcfields/report.csv": api_calcfields_report_csv,
-              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/prune/setup": api_prune_setup, "/api/prune/report": api_prune_report, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
+              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/prune/setup": api_prune_setup, "/api/prune/report": api_prune_report, "/api/prune/recalc.csv": api_prune_recalc_csv, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
               "/api/reports/setup": api_reports_setup, "/api/reports/overview.html": api_reports_overview, "/api/reports/bundle.zip": api_reports_bundle}
 POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_create,
                "/api/schema/ingest": api_schema_ingest, "/api/schema/discard": api_schema_discard, "/api/depgraph/recompute": api_depgraph_recompute, "/api/links/directions/sync": api_link_directions_sync, "/api/records/register": api_records_register, "/api/core/object-type": api_core_object_type, "/api/core/parent": api_core_parent, "/api/field-writers/decide": api_field_writers_decide, "/api/field-writers/validate": api_field_writers_validate, "/api/links/directions/decide": api_link_directions_decide,
@@ -7750,7 +7868,7 @@ POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_creat
                "/api/calcfields/preflight": api_calcfields_preflight, "/api/calcfields/forms/upload": api_calcfields_forms_upload, "/api/calcfields/form/check": api_calcfields_form_check,
                "/api/calcfields/push": api_calcfields_push, "/api/calcfields/push/cancel": api_calcfields_push_cancel, "/api/calcfields/approve": api_calcfields_approve,
                "/api/corefields/scan": api_corefields_scan, "/api/corefields/create": api_corefields_create, "/api/corefields/reset": api_corefields_reset, "/api/corefields/cancel": api_corefields_cancel,
-               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
+               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/prune/recalc": api_prune_recalc, "/api/prune/recalc/save": api_prune_recalc_save, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
                "/api/forms/save": api_forms_save, "/api/forms/preview": api_forms_preview,
                "/api/automations/save": api_automations_save,
                "/api/names/preview": api_names_preview, "/api/datatypes/apply": api_datatypes_apply, "/api/lookups/assign": api_lookups_assign, "/api/lookups/unassign": api_lookups_unassign, "/api/lookups/rename": api_lookups_rename, "/api/lookups/delete": api_lookups_delete, "/api/datatypes/default": api_datatypes_default,

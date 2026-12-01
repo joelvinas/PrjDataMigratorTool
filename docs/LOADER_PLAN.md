@@ -42,6 +42,10 @@ Record types built before the out-of-scope-by-proxy rule still hold fields that 
 
 **Provisional:** whether deleting a reference field also removes its counterpart on the linked record type, and whether that frees a slot under the 30 cap; the re-read reports what actually disappeared. **Not built:** production; deleting a record type of a table that is wholly out of scope (listed as "record type remains, owner decision"); deleting fields this tool did not create.
 
+## Recalculation candidates (beside Prune stale fields; built 1 December 2026; tested against a fake Workfront only)
+
+A field that is out of scope by proxy is not built, so what it computed is lost. `src/recalcflag.py` says, for each one, which inputs are lost, what could be rebuilt from the inputs that remain (the formula tree with the lost terms removed, never edited as text) and what that would mean: **reducible, partial total** (only ever added; the sentence always says "partial total"), **reducible, meaning changes** (subtracted, inside a subtraction, or a piece of a text join) or **not reducible** (anything else, including the first term of a subtraction; rollups, lookups and counts always). It is shown in step 2 of Prune stale fields, in the prune run report and in the Migration reports zip (`6_Recalculation_candidates/`). **It sends nothing to Workfront and creates nothing:** the remainder is text in two forms, readable and as `planformula.translate` would write it (provisional until tested in DEV). A person ticks Drop (the default) or unticks for rebuild later with a reason; `src/recalcstore.py` records every candidate's choice in **migration 033** (`recalc_decisions`, append-only), approved 1 December 2026 and NOT applied, so saving is disabled with the reason until it is. **Not built:** rebuilding a field; a page to revisit choices outside the prune view. Spec and plan: `docs/RECALC_CANDIDATES_SPEC.md`, `docs/RECALC_CANDIDATES_PLAN.md`.
+
 ## What is built (4a)
 
 Run it read-only against the database. Nothing is sent anywhere.

@@ -76,6 +76,7 @@ async function pruneAudit() {
   renderPruneGroups();
   renderReadOnly();
   setPruneStep(2);
+  if (typeof loadRecalc === "function") await loadRecalc(a.run_id).catch((e) => setMsg("recalcMsg", e.message, "err"));      // the recalculation candidates (recalc.js)
 }
 
 /* ---------- step 2: the review, grouped by table ---------- */
@@ -243,7 +244,8 @@ async function pruneRun() {
     return { planning_field_id: c.planning_field_id, decision: s.del ? "delete" : "keep", level: s.level, rationale_text_final: s.rationale === c.rationale_text_default ? "" : s.rationale, keep_reason: s.del ? "" : prKeepReason(c) };
   });
   $("pruneResult").hidden = true;
-  await api("POST", "/api/prune/run", { base_id: baseNow(), stage: stageNow(), run_id: a.run_id, decisions, approved: true, workspace_id: wsNow(), actor_name: prName(), actor_initials: prInitials() });
+  const choices = typeof recalcChoices === "function" ? recalcChoices() : null;      // the recalculation choices are saved first, with this audit's run ID
+  await api("POST", "/api/prune/run", { base_id: baseNow(), stage: stageNow(), run_id: a.run_id, decisions, choices, approved: true, workspace_id: wsNow(), actor_name: prName(), actor_initials: prInitials() });
   setMsg("pruneMsg", "Running: reading Planning again, then deleting the approved fields one at a time...", "");
   await follow();
   if (!em.timer && em.job && em.job.status === "running") em.timer = setInterval(() => poll().catch((e) => { stopTimer(); showGlobalError(e.message); }), 1500);
