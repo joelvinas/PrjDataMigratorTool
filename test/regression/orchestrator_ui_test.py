@@ -131,6 +131,10 @@ try:
         top = pg.eval_on_selector("#notDoneWin", "w => w.scrollTop")
         for _ in range(8):
             pg.keyboard.press("ArrowDown")
+        try:                                                    # the browser scrolls a moment after the key press
+            pg.wait_for_function("t => document.querySelector('#notDoneWin').scrollTop > t", arg=top, timeout=5000)
+        except Exception:
+            pass                                                # the check below reports it
         check("with a name focused, the arrow keys still scroll its window", pg.eval_on_selector("#notDoneWin", "w => w.scrollTop") > top)
         check("no script error on the page", not errors, errors)
         br.close()
