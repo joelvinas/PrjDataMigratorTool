@@ -295,6 +295,7 @@ fk.refuse_ref = True
 r4 = links(fk, "tOrd")
 check("a refused reference field fails that link only, with the error code, and nothing is updated", r4["reference_fields"][0]["status"] == "failed" and r4["counts"]["reference_failed"] == 1 and "REFERENCE_REFUSED" in r4["reference_fields"][0]["reason"]
       and len(fk.patches()) == n_patch + 1, r4["reference_fields"])
+check("the pass says which link it skipped, by bracketed name", any(n.startswith("The reference field of [Customer] (fOCus) could not be created, so only that link is skipped") for n in r4["notes"]), r4["notes"])
 fk.refuse_ref = False
 
 # ---- 9. the reports hold no record value, no token and no header

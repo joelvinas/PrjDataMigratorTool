@@ -9,7 +9,8 @@ progress (nothing newly loaded, linked, created or done) ends the run, as does e
 CLASSIFIED (classify_table, classify_links: deterministic code from the step's result, never a model) and the run goes on.
 
 Failure memory: each step has an input FINGERPRINT (a SHA-256 over named components, each an ID, a count or a hash, never a value). A step whose last outcome was needs_decision, data or
-structural is skipped while its fingerprint is unchanged ("same inputs as the failed run X") and runs again as soon as a component changes; the report names what changed. A person's
+structural is skipped while its fingerprint is unchanged ("same inputs as the failed run X") and runs again as soon as a component changes; the report names what changed. One
+exception (owner, 3 December 2026): a links step that ALSO had a transient failure runs again (beside_refusal), so one refused reference field cannot keep the other fields unlinked. A person's
 "Try again" (orchestrator_retry_requests) is one component, for fixes the fingerprint cannot see. "Ignore failure memory" runs every step once.
 
 The log (migration 031) is an ACTION LOG: orchestrator_runs (written at start), orchestrator_events (round, phase, cancel and end events) and orchestrator_steps; no row is ever changed.
@@ -58,6 +59,7 @@ MEMORY_CLASSES = ("needs_decision", "data", "structural")           # skipped wh
 RETRY_CLASSES = ("transient", "waiting", "partial", "cancelled")    # run again in the next round
 LOG_TABLES = dm.TABLES_031
 CTX = "ctx:"                                       # a fingerprint part kept for context only: stored with the step, left out of the hash
+RETRY_MARK = CTX + "retry_transient"               # set on a step that failure memory would skip but that also had a transient failure (beside_refusal)
 DETAIL_MAX = 500
 NO_CODE = "(no error code)"                       # how planningtransport words a refusal that carried no code
 STATUSES = ("converged", "stopped_no_progress", "round_cap", "cancelled", "failed", "stale", "ended_by_person")
@@ -376,7 +378,7 @@ def what_changed(old, new, field_names, table_names):
              CTX + "planning_items_elsewhere": "other tables of the base gained record types or fields in Planning",
              "out_of_scope_by_proxy": "the fields that are out of scope by proxy changed (another table's scope decision changed)"}
     out = []
-    for k in sorted(set(old) | set(new)):
+    for k in sorted((set(old) | set(new)) - {RETRY_MARK}):             # the mark is the log's own note, not an input
         a, b = old.get(k), new.get(k)
         if a == b:
             continue
@@ -567,6 +569,17 @@ def waiting_text(total, by_field):
     return "%d link(s) wait: %s" % (total, ", ".join(parts))
 
 
+def beside_refusal(action, cls, causes):
+    """True when a step whose class failure memory would skip ALSO had a transient failure, which only another try can clear. Without this, one refused reference field (data,
+    needs_decision or structural) would keep the links of the table's other fields unset."""
+    return action == "run_links" and cls in MEMORY_CLASSES and any(c["class"] == "transient" for c in causes)
+
+
+def retries_beside(row):
+    """True when a step row of the log carries the mark of beside_refusal: it is tried again and never skipped."""
+    return bool(row) and row["outcome_class"] in MEMORY_CLASSES and bool(json.loads(row["fingerprint_parts_json"] or "{}").get(RETRY_MARK))
+
+
 def classify_exception(e, action):
     """(class, causes) for a step that raised. A links step on a table whose record type is not in Planning yet waits for its own Phase A."""
     if isinstance(e, em.EmergencyError):
@@ -728,7 +741,7 @@ class Run(object):
             last = self.ledger.last_row(self.env, self.ws, table_id, action, run_ids=[self.run_id])
         else:
             last = self.ledger.last_row(self.env, self.ws, table_id, action)
-        if last and last["outcome_class"] in MEMORY_CLASSES and last["fingerprint"] == fp:
+        if last and last["outcome_class"] in MEMORY_CLASSES and last["fingerprint"] == fp and not retries_beside(last):
             return last
         return None
 
@@ -796,6 +809,8 @@ class Run(object):
         if files:
             self.files.setdefault(table_id, {})[action] = files
         fp, parts = self._fp(table_id, action)                      # the inputs as they stand when the step ends: its own output (records loaded) is not a change next time
+        if beside_refusal(action, cls, causes):
+            parts[RETRY_MARK] = 1                                   # a context part: stored, not hashed
         row = self._row(rnd, table_id, action, started, self.clock() - t0, cls, fp, parts, calls, counts, codes, detail_of(causes))
         return self._record(row, causes, changed, extra={"files": files or []})
 
@@ -823,8 +838,8 @@ class Run(object):
                     continue
                 fp, parts = self._fp(t, action)
                 changed = last["fingerprint"] != fp
-                if last["outcome_class"] in ("transient", "cancelled"):
-                    out.append(t)                       # Planning was busy or the step was stopped: always tried again
+                if last["outcome_class"] in ("transient", "cancelled") or retries_beside(last):
+                    out.append(t)                       # Planning was busy (even beside something refused) or the step was stopped: always tried again
                 elif last["outcome_class"] in ("waiting", "partial"):
                     # Tried again only when something it waits on changed (a target table's records, a direction, its own records, another table's fields). Sending a
                     # partial record's links again with nothing new would set no new link, and would look like progress.
@@ -1142,7 +1157,9 @@ def plan(conn, base_id, stage, ws, extract_dir, ignore_memory=False, ledger=None
             if last and last["fingerprint"] != fp:
                 item["changed"] = what_changed(json.loads(last["fingerprint_parts_json"]), parts, {f["field_id"]: f["field_name"] for f in links.get(t, [])},
                                                {f["field_id"]: (names.get(f["linked_table_id"], f["linked_table_id"]), f["linked_table_id"]) for f in links.get(t, [])})
-            if not ignore_memory and last and last["outcome_class"] in MEMORY_CLASSES and last["fingerprint"] == fp:
+            if retries_beside(last) and parts["extract_sha256"] != "none":
+                item["reason"] = "runs again: run %s also had a transient failure beside what was refused" % last["run_id"]
+            elif not ignore_memory and last and last["outcome_class"] in MEMORY_CLASSES and last["fingerprint"] == fp:
                 item.update(run=False, reason="same inputs as the failed run %s (%s: %s)" % (last["run_id"], last["outcome_class"], last["detail"] or ""))
             elif parts["extract_sha256"] == "none":
                 item.update(run=False, reason="no saved record file: " + FIX["extract"])

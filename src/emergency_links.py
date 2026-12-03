@@ -253,6 +253,10 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
             c["reference_failed"] += 1
             inactive.append(row)
     calls.field_id = None
+    broken = [(r["field_name"], r["field_id"]) for r in res["reference_fields"] if r["status"] == "failed"]
+    if broken:
+        res["notes"].append("The reference field of %s could not be created, so only %s skipped; the pass went on with the %d other link field(s) that have one." % (
+            nr.refs(broken), "that link is" if len(broken) == 1 else "those links are", len(active)))
     for row in res["reference_fields"]:
         row["log_span"] = calls.span(row["field_id"])
 
