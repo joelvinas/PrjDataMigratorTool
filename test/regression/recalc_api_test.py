@@ -24,7 +24,10 @@ import loadtable_fixture as fx
 from loadtable_fixture import fake, BASE, TOKEN, DBF
 srv = fx.start()
 fx.build()
-post("/api/db/connect", {"path": DBF})
+post("/api/db/connect", {"path": DBF})   # the fixture database lacks 032 and 033: this test starts without them
+_d = sqlite3.connect(DBF)
+for _t in ("recalc_decisions", "prune_items", "prune_events", "prune_runs"): _d.execute("drop table if exists " + _t)
+_d.commit(); _d.close()
 
 
 def poll(secs=30):

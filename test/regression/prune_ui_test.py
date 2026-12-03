@@ -26,7 +26,10 @@ def wait_job():
 
 srv = fx.start()
 fx.build()
-post("/api/db/connect", {"path": DBF})
+post("/api/db/connect", {"path": DBF})   # the fixture database lacks 032 and 033: this test starts without them
+_d = sqlite3.connect(DBF)
+for _t in ("prune_items", "prune_events", "prune_runs"): _d.execute("drop table if exists " + _t)
+_d.commit(); _d.close()
 orig = fx.set_config()
 try:
     conf = lambda t: {"table_id": t, "workspace_id": "wsDev"}
