@@ -27,7 +27,7 @@ def wait_job():
 
 srv = fx.start()
 fx.build()
-post("/api/db/connect", {"path": DBF})   # connecting applies 032 and 033; these tests start without them
+post("/api/db/connect", {"path": DBF})   # the fixture database lacks 032 and 033: this test starts without them
 _d = sqlite3.connect(DBF)
 for _t in ("recalc_decisions", "prune_items", "prune_events", "prune_runs"): _d.execute("drop table if exists " + _t)
 _d.commit(); _d.close()
@@ -46,7 +46,6 @@ try:
     with sync_playwright() as p:
         br = p.chromium.launch()
         pg = br.new_page(viewport={"width": 1300, "height": 1000})
-        pg.route("**/api/db/connect", lambda r: r.fulfill(status=200, content_type="application/json", body='{"ready": true, "exists": true, "counts": {}, "foreign_keys": true, "pending_migrations": [], "pending_message": ""}'))   # a page load connects, and connecting applies 032 and 033; this test needs them missing
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.on("dialog", lambda d: d.accept())

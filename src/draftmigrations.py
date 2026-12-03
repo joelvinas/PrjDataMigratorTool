@@ -84,8 +84,8 @@ def describe(items):
     """One plain sentence for the Setup page and the command line, or '' when nothing is pending."""
     if not items:
         return ""
-    return ("These migrations are not set up in this database yet: %s (%s). Connecting backs the file up, then applies them (additive only: nothing is renamed or dropped), so this means they could not be applied. "
-            "Connecting makes a backup copy first, so a failure here means nothing was changed. Back up the file yourself too, then run: python sql/apply_migrations.py <this database file>, and connect again. Until then the pages that need them can show values but not save them "
+    return ("These migrations are not set up in this database yet: %s (%s). On the Setup page, the update button backs the file up and applies them (additive only: nothing is renamed or dropped); "
+            "or back it up yourself and run: python sql/apply_migrations.py <this database file>. Until then the pages that need them can show values but not save them "
             "(Data types, Lookup lists, Core fields, calculated fields, Git-R-Done results and Run everything's log, Run prune, the recalculation choices)."
             % (", ".join("%03d" % i["migration"] for i in items), "; ".join("%03d: %s" % (i["migration"], ", ".join(i["missing"])) for i in items)))
 

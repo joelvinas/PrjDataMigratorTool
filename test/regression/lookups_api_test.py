@@ -50,9 +50,11 @@ check("the threshold is counted in the summary", rv["counts"]["select_fields"] =
 check("a bad threshold or base is refused", get("/api/lookups/review?base_id=" + BASE + "&threshold=0")[0] == 400 and get("/api/lookups/review?base_id=nope")[0] == 400)
 s, e = post("/api/lookups/assign", A(field_ids=["fldL02"], list_name="Places")); check("saving is refused with a plain message until the migration is applied", s == 409 and "migration 024" in e["error"], e)
 
-# ---- connect applies 024 (and the other drafts); the script does the same from the command line
+# ---- connect only reports 024 as pending; the update applies it; the script does the same
 s, r = post("/api/db/connect", {"path": "lookups_api.db"})
-check("connect applies migration 024 and leaves nothing pending", s == 200 and 24 in r.get("applied_migrations", []) and r["pending_migrations"] == [], (r.get("applied_migrations"), r.get("pending_migrations")))
+check("connect names migration 024 among the pending drafts and applies nothing", s == 200 and 24 in [p["migration"] for p in r["pending_migrations"]], r.get("pending_migrations"))
+s, r = post("/api/db/update", {"path": "lookups_api.db"})
+check("the update applies migration 024 and leaves nothing pending", s == 200 and 24 in r.get("applied_migrations", []) and r["pending_migrations"] == [], (r.get("applied_migrations"), r.get("pending_migrations")))
 _c = sqlite3.connect("lookups_api.db"); _c.execute("drop table lookup_list_events"); _c.execute("drop table field_lookup_decisions"); _c.execute("drop table lookup_lists"); _c.commit(); _c.close()
 p = subprocess.run([sys.executable, os.path.join("sql", "apply_migrations.py"), "lookups_api.db"], capture_output=True, text=True)
 check("the script applies the drafts", p.returncode == 0 and "024" in p.stdout, p.stdout + p.stderr)

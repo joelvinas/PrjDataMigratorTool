@@ -1351,7 +1351,8 @@ def inspect_db(conn):
 
 
 def _apply_pending(conn, info, path, backup=True):
-    """Connecting applies the draft migrations the database still lacks (draftmigrations: 021 to 033, additive and repeatable) and inspects again. A backup copy is made
+    """Apply the draft migrations the database still lacks (draftmigrations: 021 to 033, additive and repeatable) and inspect again. Only the Update button (api_db_update)
+    and a database api_db_create has just made get here; connecting never does. A backup copy is made
     FIRST (beside the database, in backups/, named to the second); if the copy cannot be made nothing is applied. If a migration cannot be applied the database is left as it
     was, the pending list stays, and the reason is added to the message."""
     if not info["pending_migrations"]:
@@ -1387,16 +1388,35 @@ def api_db_connect(body):
                 "message": "That file does not exist yet. You can create it with the finalized schema."}
     try:
         with db(path) as conn:
-            info = _apply_pending(conn, inspect_db(conn), path)
+            info = inspect_db(conn)   # connecting only reports; the Update button (api_db_update) is the one thing that backs up and applies
     except sqlite3.DatabaseError:
         raise AppError("That file exists but is not a SQLite database (or is damaged). Choose another file.")
     result = _connect_result(path, info)
-    if info.get("applied_migrations"):
-        result["message"] = "Applied migration(s) %s (additive: new tables and columns only)." % ", ".join("%03d" % n for n in info["applied_migrations"])
     if info["column_problems"]:
         result["message"] = ("Some existing tables do not have the expected columns. This app never alters "
                              "existing tables. Run: python sql/apply_migrations.py <this database file> "
                              "(see the README), or choose a new file.")
+    return result
+
+
+def api_db_update(body):
+    """The Update button on Setup, shown when a connected database is out of date: back the file up (beside it, in backups/, named to the second), then apply the pending
+    migrations. This is the ONLY path that takes a backup, and nothing else changes an existing database's structure."""
+    path = resolve_path(body.get("path"))
+    if os.path.isdir(path) or not os.path.exists(path):
+        raise AppError("That is not an existing database file. Connect to it first.")
+    try:
+        with db(path) as conn:
+            before = inspect_db(conn)
+            if not before["pending_migrations"]:
+                info = before
+            else:
+                info = _apply_pending(conn, before, path)
+    except sqlite3.DatabaseError:
+        raise AppError("That file exists but is not a SQLite database (or is damaged). Choose another file.")
+    result = _connect_result(path, info)
+    if info.get("applied_migrations"):
+        result["message"] = "Updated: applied migration(s) %s (additive: new tables and columns only)." % ", ".join("%03d" % n for n in info["applied_migrations"])
     return result
 
 
@@ -7880,7 +7900,7 @@ GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/
               "/api/calcfields/setup": api_calcfields_setup, "/api/calcfields/forms/template.csv": api_calcfields_forms_template, "/api/calcfields/push/status": api_calcfields_push_status, "/api/calcfields/runs": api_calcfields_runs, "/api/calcfields/report": api_calcfields_report, "/api/calcfields/report.csv": api_calcfields_report_csv,
               "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/prune/setup": api_prune_setup, "/api/prune/report": api_prune_report, "/api/prune/recalc.csv": api_prune_recalc_csv, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
               "/api/reports/setup": api_reports_setup, "/api/reports/overview.html": api_reports_overview, "/api/reports/bundle.zip": api_reports_bundle}
-POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_create,
+POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_create, "/api/db/update": api_db_update,
                "/api/schema/ingest": api_schema_ingest, "/api/schema/discard": api_schema_discard, "/api/depgraph/recompute": api_depgraph_recompute, "/api/links/directions/sync": api_link_directions_sync, "/api/records/register": api_records_register, "/api/core/object-type": api_core_object_type, "/api/core/parent": api_core_parent, "/api/field-writers/decide": api_field_writers_decide, "/api/field-writers/validate": api_field_writers_validate, "/api/links/directions/decide": api_link_directions_decide,
                "/api/extract/delete": api_extract_delete, "/api/profile/start": api_profile_start, "/api/profile/cancel": api_profile_cancel,
                "/api/loadtable/check": api_loadtable_check, "/api/loadtable/mapping": api_loadtable_mapping, "/api/loadtable/workspace": api_loadtable_workspace, "/api/loadtable/verify": api_loadtable_verify, "/api/loadtable/start": api_loadtable_start, "/api/loadtable/cancel": api_loadtable_cancel, "/api/corefields/upload": api_corefields_upload, "/api/corefields/environment": api_corefields_environment, "/api/corefields/select": api_corefields_select,

@@ -40,18 +40,20 @@ check("the review lists the 17 Planning types and the Core lists", len(rv["plann
 s, e = post("/api/datatypes/apply", A(system="planning", mode="defaults")); check("saving is refused with a plain message until the migrations are applied", s == 409 and "migrations 021 and 022" in e["error"], e)
 check("a bad base ID is refused", get("/api/datatypes/review?base_id=nope")[0] == 400)
 
-# ---- connecting applies the draft migrations; the script does the same from the command line
-import subprocess
+# ---- connecting only reports; the update endpoint (the Setup button) is the one thing that backs up and applies; the script does the same from the command line
+import subprocess, re, glob
 ALL = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]
 s, r = post("/api/db/connect", {"path": "datatypes_api.db"})
-check("connect on an older database applies 021 to 033, is ready and has nothing pending", s == 200 and r["ready"] is True and r["applied_migrations"] == ALL and r["pending_migrations"] == [] and r["pending_message"] == "", (r.get("applied_migrations"), r.get("pending_message")))
-import re, glob
+check("connect on an older database changes nothing: not ready, every migration pending, no backup", s == 200 and r["ready"] is False and [p["migration"] for p in r["pending_migrations"]] == ALL
+      and "applied_migrations" not in r and "backup_file" not in r and not glob.glob("backups/*.db") and "update button" in r["pending_message"], (r.get("pending_message"), glob.glob("backups/*.db")))
+s, r = post("/api/db/update", {"path": "datatypes_api.db"})
 _bk = r.get("backup_file") or ""
-check("connect backed the database up first, in backups/, named to the second, and the copy is a readable database without the new tables",
-      re.search(r"datatypes_api_before_update_\d{8}_\d{6}\.db$", _bk) and os.path.isfile(_bk) and os.path.basename(os.path.dirname(_bk)) == "backups"
-      and not sqlite3.connect(_bk).execute("select 1 from sqlite_master where name='prune_runs'").fetchone(), _bk)
-s, r = post("/api/db/connect", {"path": "datatypes_api.db"})
-check("a second connect applies nothing and makes no backup", r["ready"] is True and "applied_migrations" not in r and "backup_file" not in r and len(glob.glob("backups/*.db")) == 1, r.get("applied_migrations"))
+check("the update backs the database up first, in backups/, named to the second, then applies 021 to 033", s == 200 and r["ready"] is True and r["applied_migrations"] == ALL and r["pending_migrations"] == []
+      and re.search(r"datatypes_api_before_update_\d{8}_\d{6}\.db$", _bk) and os.path.isfile(_bk) and os.path.basename(os.path.dirname(_bk)) == "backups", (r.get("applied_migrations"), _bk))
+check("the copy is a readable database from before the update", not sqlite3.connect(_bk).execute("select 1 from sqlite_master where name='prune_runs'").fetchone())
+s, r = post("/api/db/update", {"path": "datatypes_api.db"})
+check("updating an up-to-date database applies nothing and makes no backup", s == 200 and r["ready"] is True and "backup_file" not in r and len(glob.glob("backups/*.db")) == 1, r.get("backup_file"))
+s, e = post("/api/db/update", {"path": "no_such.db"}); check("updating a file that does not exist is refused", s == 400, e)
 _c = sqlite3.connect("datatypes_api.db"); tf.strip_drafts(_c); _c.close()
 p = subprocess.run([sys.executable, os.path.join("sql", "apply_migrations.py"), "datatypes_api.db"], capture_output=True, text=True)
 check("the script applies 021 to 033", p.returncode == 0 and "021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033" in p.stdout, p.stdout + p.stderr)

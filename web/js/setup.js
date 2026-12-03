@@ -14,6 +14,10 @@ function renderDbResult(r) {
   state.ready = !!r.ready;
   const actions = $("dbActions");
   actions.hidden = true;
+  const needsUpdate = !!(r.exists !== false && r.pending_migrations && r.pending_migrations.length);
+  $("btnUpdate").hidden = !needsUpdate;   // the only button that backs the database up and applies the pending migrations
+  $("btnCreate").hidden = false;
+  if (needsUpdate) actions.hidden = false;
   if (r.counts) renderCounts(r.counts); else $("countsTable").hidden = true;
   if (r.exists === false) {
     setMsg("dbMessage", r.message || "That file does not exist yet.", "warn");
@@ -21,18 +25,21 @@ function renderDbResult(r) {
     $("btnCreate").dataset.mode = "create";
     actions.hidden = false;
   } else if (r.missing_tables && r.missing_tables.length) {
-    setMsg("dbMessage", "Connected, but these expected tables are missing: " + r.missing_tables.join(", "), "warn");
+    setMsg("dbMessage", "Connected, but these expected tables are missing: " + r.missing_tables.join(", ") + (needsUpdate ? ". This database is out of date: " + r.pending_message : ""), "warn");
     $("btnCreate").textContent = "Create the missing tables";
     $("btnCreate").dataset.mode = "create";
+    if (needsUpdate) $("btnCreate").hidden = true;   // the update button makes them (after a backup)
     actions.hidden = false;
   } else if (r.column_problems && r.column_problems.length) {
     const detail = r.column_problems.map((p) => p.table + " lacks " + p.missing_columns.join(", ")).join("; ");
     setMsg("dbMessage", (r.message || "Some tables do not match the expected structure.") + " (" + detail + ")", "err");
   } else if (r.ready) {
+    if (needsUpdate) $("btnCreate").hidden = true;
     let msg = "Connected. All " + Object.keys(r.counts).length + " expected tables are present. Foreign keys are " + (r.foreign_keys ? "on." : "OFF.");
     if (r.created_tables && r.created_tables.length) msg = "Created " + r.created_tables.length + " table(s). " + msg;
     if (r.applied_migrations && r.applied_migrations.length) msg = "Applied migration(s) " + r.applied_migrations.map((n) => String(n).padStart(3, "0")).join(", ") + (r.backup_file ? " (the database was backed up first to " + r.backup_file + ")" : "") + ". " + msg;
-    if (r.pending_message) setMsg("dbMessage", msg + " " + r.pending_message, "warn");
+    if (needsUpdate) setMsg("dbMessage", msg + " This database is out of date: " + r.pending_message, "warn");
+    else if (r.pending_message) setMsg("dbMessage", msg + " " + r.pending_message, "warn");
     else setMsg("dbMessage", msg, "ok");
   }
   applyReady();
@@ -46,6 +53,13 @@ async function connectDb() {
   } catch (e) {
     state.ready = false; applyReady(); setMsg("dbMessage", e.message, "err");
   }
+}
+async function updateDb() {
+  if (!window.confirm("The database will be backed up (to a backups folder beside it, named to the second) and then updated. Continue?")) return;
+  try {
+    renderDbResult(await api("POST", "/api/db/update", { path: $("dbPath").value }));
+    if (state.ready) await afterConnect();
+  } catch (e) { setMsg("dbMessage", e.message, "err"); }
 }
 async function createDb() {
   try {
@@ -73,5 +87,6 @@ startPage("setup", {
   $("btnConnect").addEventListener("click", connectDb);
   $("dbPath").addEventListener("keydown", (e) => { if (e.key === "Enter") connectDb(); });
   $("btnCreate").addEventListener("click", createDb);
+  $("btnUpdate").addEventListener("click", updateDb);
   initBaseCombo();
 });
