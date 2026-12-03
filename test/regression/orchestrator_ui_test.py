@@ -101,6 +101,9 @@ try:
               and "Save the table's records" in pg.inner_text("#notDoneGrid"), pg.inner_text("#notDoneGrid"))
         fl = pg.eval_on_selector_all("#notDoneGrid a.fix-link", "as => as.map(a => [a.getAttribute('href'), a.target, a.rel, a.textContent])")
         check("what unblocks it links to the page where the fix is made, in a new tab", ["/stage1#step5", "_blank", "noopener", "Open Stage 1, step 5"] in fl, fl)
+        heads = pg.eval_on_selector_all("#notDoneGrid thead th", "ths => ths.map(t => t.textContent)")
+        check("tables not done shows refused records and the links waiting on each, and names the table to fix first", heads[2:4] == ["Refused records", "Links waiting on it"]
+              and "Fix [Pending]" in pg.inner_text("#notDoneGrid"), (heads, pg.inner_text("#notDoneGrid")))
         sl = pg.eval_on_selector_all("p.hint a[href='/names#tablesCard']", "as => as.map(a => a.target)")
         check("both out-of-scope hints link to the table scope on the Names page, in a new tab", sl == ["_blank", "_blank"], sl)
         check("the timing table has every phase, round and the whole run", "whole run" in pg.inner_text("#timeGrid") and "A" in pg.inner_text("#timeGrid") and "B" in pg.inner_text("#timeGrid"))
@@ -131,6 +134,10 @@ try:
         top = pg.eval_on_selector("#notDoneWin", "w => w.scrollTop")
         for _ in range(8):
             pg.keyboard.press("ArrowDown")
+        try:                                                    # the browser scrolls a moment after the key press
+            pg.wait_for_function("t => document.querySelector('#notDoneWin').scrollTop > t", arg=top, timeout=5000)
+        except Exception:
+            pass                                                # the check below reports it
         check("with a name focused, the arrow keys still scroll its window", pg.eval_on_selector("#notDoneWin", "w => w.scrollTop") > top)
         check("no script error on the page", not errors, errors)
         br.close()

@@ -11,7 +11,7 @@ const actor = () => ({ actor_name: nameNow(), actor_initials: initialsNow() });
 const q = () => "base_id=" + encodeURIComponent(baseNow()) + "&stage=" + encodeURIComponent(stageNow());
 const td = (text, cls) => el("td", { class: cls || null, text: text === null || text === undefined ? "" : String(text) });
 /* What unblocks a table: the fix, then a link to the page where it is made (a new tab, so this run's result stays on screen for Try again). */
-const fixCell = (t) => el("td", {}, [t.fix || ""].concat(t.fix_link ? [" ", el("a", { href: t.fix_link.href, target: "_blank", rel: "noopener", class: "fix-link", text: "Open " + t.fix_link.label })] : []));
+const fixCell = (t) => el("td", {}, [richText(t.fix || "")].concat(t.fix_link ? [" ", el("a", { href: t.fix_link.href, target: "_blank", rel: "noopener", class: "fix-link", text: "Open " + t.fix_link.label })] : []));
 /* One cause as a sentence: its text (names bracketed by the server) and its codes in parentheses, which richTd shows in code style. */
 const causeText = (c) => c.text + (c.codes.length ? " (" + c.codes.join(", ") + ")" : "");
 /* The step log's error codes: each one in code style. */
@@ -244,11 +244,14 @@ function renderResult(r, file) {
   if (file) $("reportLink").appendChild(el("a", { href: "/api/runall/report?file=" + encodeURIComponent(file), text: "Download the report (" + file + ")" }));
   const nb = $("notDoneGrid").querySelector("tbody");
   clear(nb);
-  notDone.sort((a, b) => CLASS_ORDER.indexOf(a.class) - CLASS_ORDER.indexOf(b.class) || a.table_name.localeCompare(b.table_name)).forEach((t) => {
+  /* The table most links of other tables wait on first; then by class (needs decision first), then by name. */
+  notDone.sort((a, b) => b.links_waiting_on - a.links_waiting_on || CLASS_ORDER.indexOf(a.class) - CLASS_ORDER.indexOf(b.class) || a.table_name.localeCompare(b.table_name)).forEach((t) => {
     const btns = el("td", {}, ["run_table", "run_links"].map((a) => el("button", { type: "button", class: "small", "data-table": t.table_id, "data-action": a,
       text: a === "run_table" ? "Go step" : "Links step", title: "Record that you fixed something the tool cannot see, so this step runs on the next Go" })));
-    nb.appendChild(el("tr", { class: CLASS_ROW[t.class] || null }, [td(CLASS_NAME[t.class] || t.class), td(t.table_name), richTd(t.causes.map(causeText).join("; ")), fixCell(t), btns]));
+    nb.appendChild(el("tr", { class: CLASS_ROW[t.class] || null }, [td(CLASS_NAME[t.class] || t.class), td(t.table_name), td(t.refused, "num"), td(t.links_waiting_on, "num"), richTd(t.causes.map(causeText).join("; ")), fixCell(t), btns]));
   });
+  setMsg("uncountedMsg", (r.uncounted_links || []).length ? "Links from these tables are not counted, because their saved record file could not be read: " +
+    r.uncounted_links.map((x) => refText(x.table_name, x.table_id)).join(", ") + "." : "", "warn");
   nb.querySelectorAll("button[data-action]").forEach((b) => b.addEventListener("click", guarded(() => retry(b.dataset.table, b.dataset.action))));
   const kb = $("skipGrid").querySelector("tbody");
   clear(kb);

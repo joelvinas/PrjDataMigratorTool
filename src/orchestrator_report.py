@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The report of one Run everything run (orchestrator.py): one MHTML file, out/orchestrator/<base>_<run id>_report.mhtml. Standard library only.
 
-Sections: the summary, the tables not done grouped by class (needs decision first) with their causes and what unblocks each, the timing by round and phase, the skipped steps, the
+Sections: the summary, the tables not done (the one most links of other tables wait on first) with their refused records, causes and the table to fix first, the timing by round and phase, the skipped steps, the
 step log (collapsed, no scripting) and the fields a person creates in Planning. Table and field names, counts, classes, error codes and durations only: never a record value, a
 token or a header (every text passes redact() on the way out). It does not repeat the Git-R-Done reports: it names the files each step wrote, so they can be opened beside it.
 Long grids sit in a scrolling window that takes keyboard focus. The caller supplies the MHTML wrapper and the stylesheet the other reports use, so the look is the same.
@@ -14,7 +14,6 @@ import orchestrator as oc
 import namedrefs as nr
 import scopecascade as sc
 
-CLASS_ORDER = ("needs_decision", "structural", "data", "transient", "partial", "waiting", "cancelled")
 CLASS_NAME = {"needs_decision": "Needs a decision", "structural": "Structural (repeating cannot help)", "data": "Data (Planning refused a value or type)", "transient": "Transient (Planning was busy)",
               "partial": "Partial (some done, the rest waits)", "waiting": "Waiting (something it needs is not in Planning yet)", "cancelled": "Cancelled", "done": "Done", "skipped": "Skipped"}
 STATUS_NAME = {"converged": "converged: every table is done", "stopped_no_progress": "stopped: a round made no progress", "round_cap": "stopped at the round cap of %d rounds" % oc.ROUND_CAP,
@@ -94,14 +93,15 @@ def report_html(result, css, redact=lambda t: t):
     h.append("<h2>Tables not done</h2>")
     if not not_done:
         h.append('<p class="ok">None: every table is done.</p>')
-    for cls in CLASS_ORDER:
-        group = sorted([t for t in not_done if t["class"] == cls], key=lambda t: (t["table_name"].lower(), t["table_id"]))
-        if not group:
-            continue
-        h.append("<h3>%s (%d)</h3>" % (_e(CLASS_NAME[cls]), len(group)))
-        h.append(_grid(CLASS_NAME[cls], ["Table", "Causes", "What unblocks it", "Why another pass"],
-                       [[R("%s (%s)" % (t["table_name"], t["table_id"])), H("; ".join(c["text"] + nr.codes(c["codes"]) for c in t["causes"])), R(t["fix"]),
-                         H("; ".join(t["reasons"]))] for t in group]))
+    else:
+        h.append("<p>The table most links wait on comes first. Refused records: records Planning did not take in the table's latest load. Links waiting on it: links in other tables that "
+                 "point to a record of this table that is not in Planning yet.</p>")
+        h.append(_grid("Tables not done", ["Table", "Class", "Refused records", "Links waiting on it", "Causes", "What unblocks it", "Why another pass"],
+                       [[R("%s (%s)" % (t["table_name"], t["table_id"])), R(CLASS_NAME.get(t["class"], t["class"])), R(t["refused"]), R(t["links_waiting_on"]),
+                         H("; ".join(c["text"] + nr.codes(c["codes"]) for c in t["causes"])), H(t["fix"]), H("; ".join(t["reasons"]))] for t in oc.not_done_order(r["tables"])], 1300))
+    if r.get("uncounted_links"):
+        h.append("<p>%s</p>" % H("Links from these tables are not counted, because their saved record file could not be read: %s." % nr.refs(
+            (x["table_name"], x["table_id"]) for x in r["uncounted_links"])))
 
     h.append("<h2>Timing by round and phase</h2>")
     trows = [[R(t["round"]), R("phase %s" % t["phase"] if t["phase"] else "whole round"), R(t["seconds"]), R("" if t["phase"] else _progress_text(t))] for t in r["timings"]]

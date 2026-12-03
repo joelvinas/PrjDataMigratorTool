@@ -144,11 +144,12 @@ check("no record's links were sent twice in the run", sent and max(sent.values()
 check("rounds that only repeat work are not progress: each round's progress names what grew in the database", h1["timings"][-1]["phase"] is None and all(
       (t["progress"] == bool(t["grew"] or t["newly_done"])) for t in h1["timings"] if t["phase"] is None) and h1["rounds_run"] <= 2, [t for t in h1["timings"] if t["phase"] is None])
 fixes = {t["table_name"]: t["fix"] for t in h1["tables"]}
-check("each table not done carries the one thing that unblocks it", "Link directions" in fixes["Delta"] and fixes["Gamma"] is None and "abandon the field" in fixes["Beta"] and "Load the target table" in fixes["Zeta"], fixes)
+check("each table not done carries the one thing that unblocks it", "Link directions" in fixes["Delta"] and fixes["Gamma"] is None and "abandon the field" in fixes["Beta"] and "Fix [Hub] (tHub) first: 1 link(s) of this table wait on records of [Hub] (tHub)" in fixes["Zeta"]
+      and "save its records again" in fixes["Zeta"] and fixes["Delta"].startswith("Fix [Delta] (tDel) first."), fixes)
 links = {t["table_name"]: (t["table_id"], t["fix_link"]) for t in h1["tables"]}
 check("the undecided pair links to Link directions on Stage 1, filtered to that table", links["Delta"][1] == {"href": "/stage1?table=%s#linkdirections" % links["Delta"][0], "label": "Link directions"}, links["Delta"])
-check("a data fix links to the Data types page; a fix with no page (waiting) and a done table have no link",
-      links["Beta"][1]["href"] == "/datatypes" and links["Zeta"][1] is None and links["Gamma"][1] is None, links)
+check("a data fix links to the Data types page, a record missing from a done table links to saving its records, and a done table has no link",
+      links["Beta"][1]["href"] == "/datatypes" and links["Zeta"][1]["href"] == "/stage1#step5" and links["Gamma"][1] is None, links)
 check("every fix that has a link is a fix the tool knows, and every link is a page of this app", set(oc.FIX_LINK) <= set(oc.FIX) and all(p.startswith("/") and not p.startswith("//") for p, _ in oc.FIX_LINK.values()))
 check("the table ID in a link is URL-encoded", oc.fix_link("direction", "t b&c")["href"] == "/stage1?table=t%20b%26c#linkdirections" and oc.fix_link("transient", "tX") is None and oc.fix_link(None, "tX") is None)
 check("no link direction was decided or changed by the run",q(hard_db, "select count(*) from link_direction_events")[0][0] == before_events and q(hard_db, "select * from field_relationships order by airtable_field_id") == before_rel)
@@ -204,16 +205,43 @@ import orchestrator_report as orp
 html = orp.report_html(h1, "")
 check("the report has the summary, tables not done, timing, skipped steps, the step log and the held-back fields",
       all(x in html for x in ("<h2>Summary</h2>", "<h2>Tables not done</h2>", "<h2>Timing by round and phase</h2>", "<h2>Skipped steps</h2>", "The step log of this run", "Fields a person creates in Planning")))
-check("needs decision comes first, then data, then partial", html.index("Needs a decision (") < html.index("Data (Planning refused") < html.index("Partial (some done"))
-html3 = orp.report_html(h3, "")
-check("structural comes after needs decision and before data (Delta, its record type full of reference fields)", html3.index("Structural (repeating") < html3.index("Data (Planning refused")
-      and ("Needs a decision (" not in html3 or html3.index("Needs a decision (") < html3.index("Structural (repeating")))
+order1 = [(t["table_name"], t["links_waiting_on"], t["class"]) for t in oc.not_done_order(h1["tables"])]
+check("the one link waiting (Zeta's, on a Hub record in no saved file) puts Hub first; the rest go needs decision, data, partial",
+      order1[0][:2] == ("Hub", 1) and [x[1] for x in order1[1:]] == [0, 0, 0] and [x[2] for x in order1[1:]] == ["needs_decision", "data", "partial"], order1)
+hub1 = [t for t in h1["tables"] if t["table_name"] == "Hub"][0]
+check("a table whose records are all loaded but still waited on says to save its records again, after its own fix", "Link directions page" in hub1["fix"] and "save its records again" in hub1["fix"]
+      and "Load the target table" not in hub1["fix"], hub1["fix"])
+check("the report's tables not done carry refused records, links waiting and what unblocks each", all(x in html for x in ("<th>Refused records</th>", "<th>Links waiting on it</th>", "<th>What unblocks it</th>")))
 check("the report lists the field out of scope by proxy with its origin decision", "<h2>Fields out of scope by proxy</h2>" in html and "Gamma Outside" in html and "test: out of scope" in html)
 check("every grid sits in a scrolling window that takes keyboard focus, and the step log is collapsed with no script",
       html.count('class="tablewin"') == html.count('class="tablewin" tabindex="0" role="region"') >= 5 and "<details class=\"sec\">" in html and "<script" not in html.lower())
 check("the report names what unblocks each table and holds no record value or token", "Link directions page" in html and of.SECRET not in html and of.TOKEN not in html)
 check("the report file is named by base and run, plain characters only", orp.file_name(h1) == "%s_%s_report.mhtml" % (of.BASE, h1["run_id"]))
 check("the report shows the names in its sentences in bold and carries the styles that fold an ID away", '<b class="ref">[' in html and "details.ref" in html, html[:300])
+
+# ---- 6c. the blocking as numbers: a table whose records Planning refuses, the links of other tables that wait on it, and the table to fix first
+bdb, bex = setup("blocking", order=["tAlp", "tBet", "tGam", "tHub"])
+bfk = of.Fake(); bfk.fail_records["Hub"] = [400] * 99
+br = run(bdb, bex, bfk)
+bt = {t["table_name"]: t for t in br["tables"]}
+top = oc.not_done_order(br["tables"])
+check("the refused records of Hub are counted, and every link in the other tables that waits on them (Alpha 2, Beta 1, Gamma 2)",
+      (bt["Hub"]["refused"], bt["Hub"]["links_waiting_on"]) == (2, 5) and all(bt[n]["refused"] == 0 and bt[n]["links_waiting_on"] == 0 for n in ("Alpha", "Beta", "Gamma")),
+      [(t["table_name"], t["refused"], t["links_waiting_on"]) for t in br["tables"]])
+check("the tables not done are sorted by links waiting, largest first", top[0]["table_name"] == "Hub" and [t["links_waiting_on"] for t in top] == sorted((t["links_waiting_on"] for t in top), reverse=True), top)
+check("what unblocks each waiting table names Hub as the table to fix first, with the fix of its records and a link there",
+      all(bt[n]["fix_table_id"] == "tHub" and bt[n]["fix"].startswith("Fix [Hub] (tHub) first") and "Fix the value or the type" in bt[n]["fix"] and bt[n]["fix_link"]["href"] == "/datatypes" for n in ("Alpha", "Beta", "Gamma", "Hub")),
+      [(t["table_name"], t["fix"]) for t in br["tables"]])
+bh = orp.report_html(br, "")
+check("the report lists Hub first and names it, with its ID folded away", bh.index("Hub (tHub)") < bh.index("Alpha (tAlp)") and "Fix <b class=\"ref\">[Hub]" in bh.replace('<details class="ref"><summary>[Hub]</summary>', '<b class="ref">[Hub]'), bh[:200])
+br2 = run(bdb, bex, bfk)
+check("a later Go that skips the refused load by failure memory still shows the numbers", {t["table_name"]: (t["refused"], t["links_waiting_on"]) for t in br2["tables"]}["Hub"] == (2, 5),
+      [(t["table_name"], t["refused"], t["links_waiting_on"]) for t in br2["tables"]])
+check("the numbers hold no record value or record ID", of.SECRET not in json.dumps(br["tables"]) and "recH" not in json.dumps(br["tables"]))
+import blocking as bk
+chain = lambda w, s=(): bk.chain("a", w, set(s), str)
+check("the table to fix first is found by following the most links waited on, stops at a table with its own fix, and never goes round a circle",
+      chain({"a": {"b": 1, "c": 5}, "c": {"d": 1}}) == ["c", "d"] and chain({"a": {"c": 5}, "c": {"d": 1}}, ["c"]) == ["c"] and chain({"a": {"b": 1}, "b": {"a": 9}}) == ["b"] and chain({}) == [])
 
 # ---- 7. Plan sends nothing and writes nothing
 counts = [q(hard_db, "select count(*) from %s" % t)[0][0] for t in oc.LOG_TABLES]
