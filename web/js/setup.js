@@ -31,7 +31,7 @@ function renderDbResult(r) {
   } else if (r.ready) {
     let msg = "Connected. All " + Object.keys(r.counts).length + " expected tables are present. Foreign keys are " + (r.foreign_keys ? "on." : "OFF.");
     if (r.created_tables && r.created_tables.length) msg = "Created " + r.created_tables.length + " table(s). " + msg;
-    if (r.applied_migrations && r.applied_migrations.length) msg = "Applied migration(s) " + r.applied_migrations.map((n) => String(n).padStart(3, "0")).join(", ") + ". " + msg;
+    if (r.applied_migrations && r.applied_migrations.length) msg = "Applied migration(s) " + r.applied_migrations.map((n) => String(n).padStart(3, "0")).join(", ") + (r.backup_file ? " (the database was backed up first to " + r.backup_file + ")" : "") + ". " + msg;
     if (r.pending_message) setMsg("dbMessage", msg + " " + r.pending_message, "warn");
     else setMsg("dbMessage", msg, "ok");
   }

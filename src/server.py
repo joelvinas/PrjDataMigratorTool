@@ -1350,16 +1350,21 @@ def inspect_db(conn):
             "pending_migrations": pend, "pending_message": draftmigrations.describe(pend)}
 
 
-def _apply_pending(conn, info):
-    """Connecting applies the draft migrations the database still lacks (draftmigrations: 021 to 033, additive and repeatable) and inspects again. If one cannot be applied the
-    database is left as it was, the pending list stays, and the reason is added to the message."""
+def _apply_pending(conn, info, path, backup=True):
+    """Connecting applies the draft migrations the database still lacks (draftmigrations: 021 to 033, additive and repeatable) and inspects again. A backup copy is made
+    FIRST (beside the database, in backups/, named to the second); if the copy cannot be made nothing is applied. If a migration cannot be applied the database is left as it
+    was, the pending list stays, and the reason is added to the message."""
     if not info["pending_migrations"]:
         return info
     try:
+        copy = draftmigrations.backup_before_update(conn, path) if backup else None   # a database this call has just created holds nothing to lose
+    except (OSError, sqlite3.Error) as e:
+        return dict(info, pending_message="%s Nothing was applied because the backup copy could not be made: %s" % (info["pending_message"], scrub(e)))
+    try:
         ran = draftmigrations.apply(conn)
     except (ValueError, sqlite3.Error) as e:
-        return dict(info, pending_message="%s Reason: %s" % (info["pending_message"], scrub(e)))
-    return dict(inspect_db(conn), applied_migrations=ran)
+        return dict(info, backup_file=copy, pending_message="%s Reason: %s" % (info["pending_message"], scrub(e)))
+    return dict(inspect_db(conn), applied_migrations=ran, backup_file=copy)
 
 
 def _connect_result(path, info):
@@ -1382,7 +1387,7 @@ def api_db_connect(body):
                 "message": "That file does not exist yet. You can create it with the finalized schema."}
     try:
         with db(path) as conn:
-            info = _apply_pending(conn, inspect_db(conn))
+            info = _apply_pending(conn, inspect_db(conn), path)
     except sqlite3.DatabaseError:
         raise AppError("That file exists but is not a SQLite database (or is damaged). Choose another file.")
     result = _connect_result(path, info)
@@ -1417,7 +1422,7 @@ def api_db_create(body):
                         conn.execute(sql)
             if "data_type_defaults" in to_create:
                 draftmigrations.seed(conn)   # the view and the default type mapping (migrations 022, 021, 023)
-            info = _apply_pending(conn, inspect_db(conn))
+            info = _apply_pending(conn, inspect_db(conn), path, backup=False)
     except sqlite3.DatabaseError as e:
         raise DbError("Could not create the tables: %s. Nothing was changed." % scrub(e))
     result = _connect_result(path, info)

@@ -84,8 +84,8 @@ def describe(items):
     """One plain sentence for the Setup page and the command line, or '' when nothing is pending."""
     if not items:
         return ""
-    return ("These migrations are not set up in this database yet: %s (%s). Connecting applies them (additive only: nothing is renamed or dropped), so this means they could not be applied. "
-            "Back up the file, then run: python sql/apply_migrations.py <this database file>, and connect again. Until then the pages that need them can show values but not save them "
+    return ("These migrations are not set up in this database yet: %s (%s). Connecting backs the file up, then applies them (additive only: nothing is renamed or dropped), so this means they could not be applied. "
+            "Connecting makes a backup copy first, so a failure here means nothing was changed. Back up the file yourself too, then run: python sql/apply_migrations.py <this database file>, and connect again. Until then the pages that need them can show values but not save them "
             "(Data types, Lookup lists, Core fields, calculated fields, Git-R-Done results and Run everything's log, Run prune, the recalculation choices)."
             % (", ".join("%03d" % i["migration"] for i in items), "; ".join("%03d: %s" % (i["migration"], ", ".join(i["missing"])) for i in items)))
 
@@ -119,6 +119,26 @@ def seed(conn):
             conn.execute(stmt)
     conn.commit()
     return True
+
+
+def backup_before_update(conn, db_path):
+    """Copy the database (sqlite's online backup, consistent even while open) into a `backups` folder beside it BEFORE anything is applied. The name is
+    <database name>_before_update_<yyyymmdd_hhmmss>.db (to the second; a number is added if that name is taken). Returns the path of the copy."""
+    import sqlite3
+    import time
+    folder = os.path.join(os.path.dirname(os.path.abspath(db_path)), "backups")
+    os.makedirs(folder, exist_ok=True)
+    stem, stamp, n = os.path.splitext(os.path.basename(db_path))[0], time.strftime("%Y%m%d_%H%M%S"), 0
+    path = os.path.join(folder, "%s_before_update_%s.db" % (stem, stamp))
+    while os.path.exists(path):
+        n += 1
+        path = os.path.join(folder, "%s_before_update_%s_%d.db" % (stem, stamp, n))
+    dest = sqlite3.connect(path)
+    try:
+        conn.backup(dest)
+    finally:
+        dest.close()
+    return path
 
 
 def apply(conn):
