@@ -290,6 +290,7 @@ def _send_batch(tr, sendable, row):
     except pt.UnmatchedReply as e:
         for _u, rid, _b in sendable:
             row["failed"] += 1
+            row["may_exist"] = row.get("may_exist", 0) + 1
             row["failures"].append((rid, lr.scrub(e)))
         return
     except Exception as e:
@@ -306,8 +307,11 @@ def _send_batch(tr, sendable, row):
         if isinstance(g, dict) and g.get("id") and not g.get("error"):
             yield uid, str(g["id"])
         else:
+            why = lr.scrub((g or {}).get("error") if isinstance(g, dict) else None) or "Planning gave no result for this record"
             row["failed"] += 1
-            row["failures"].append((rid, lr.scrub((g or {}).get("error") if isinstance(g, dict) else None) or "Planning gave no result for this record"))
+            if not why.startswith("Planning refused"):             # not a refusal: no usable answer, so the record may exist
+                row["may_exist"] = row.get("may_exist", 0) + 1
+            row["failures"].append((rid, why))
 
 
 def load_links(conn, base_id, tables, extract_dir, tr, env, ws, batch=BATCH_DEFAULT, dry_run=True, reader=read_extract, only=None, should_stop=None, progress=None):

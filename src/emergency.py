@@ -461,7 +461,7 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
     notes = []
     result = {"base_id": base_id, "table_id": table_id, "table_name": schema["table_name"], "stage": ctx.stage, "workspace_id": ctx.ws, "started_at": started, "finished_at": None,
               "base_name": "", "workspace_name": "", "fields": [], "record_type": {"temp_id": "P-T-" + table_id, "name": schema["table_name"], "planning_id": None, "outcome": None, "error": "", "reused": False},
-              "records": {"in_source": None, "loaded": 0, "already_loaded": 0, "failed": 0, "values_not_converted": 0, "failures": [], "note": None},
+              "records": {"in_source": None, "loaded": 0, "already_loaded": 0, "failed": 0, "may_exist": 0, "values_not_converted": 0, "failures": [], "note": None},
               "scan_source": None, "notes": notes, "cancelled": False, "calls": calls.entries, "db_written": False, "db_note": None, "out_of_scope": []}
 
     # ---- the records of the table, in memory only (the saved file, or a re-read from Airtable)
@@ -777,7 +777,7 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
                                   dry_run=False, reader=lambda *_a: doc, only=[table_id], should_stop=stop,
                                   progress=lambda p: progress({"phase": "records", "done": p.get("created", 0) + p.get("failed", 0), "total": before, "item": "records"}))
             row = res["tables"][0] if res["tables"] else {"created": 0, "failed": 0, "failures": []}
-            result["records"].update(loaded=row["created"], failed=row["failed"], already_loaded=max(0, len(records) - before),
+            result["records"].update(loaded=row["created"], failed=row["failed"], may_exist=row.get("may_exist", 0), already_loaded=max(0, len(records) - before),
                                      failures=[{"record_id": rid, "reason": why} for rid, why in row["failures"][:200]])
             result["cancelled"] = bool(res.get("cancelled"))
         except (rm.RecordMapError, rl.RecordLoadError) as e:
