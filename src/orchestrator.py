@@ -35,6 +35,7 @@ import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
+import blocking as bk
 import draftmigrations as dm
 import emergency as em
 import emergency_links as el
@@ -910,13 +911,16 @@ class Run(object):
 
     def result(self, final, error=None):
         """What the page and the report show. Names, IDs, counts, classes, codes and durations only."""
+        tables = table_summary(self, final)
+        self.uncounted = number_the_blocking(self, tables)
         return {"run_id": self.run_id, "base_id": self.base, "stage": self.env, "workspace_id": self.ws, "status": self.status, "error": error, "rounds_run": self.rounds,
                 "round_cap": self.round_cap, "started_at": self.started_at, "finished_at": utc_now(), "total_seconds": self.total, "ignore_memory": self.ignore_memory,
                 "resumed_from": self.resume_of, "actor_name": self.actor[0], "actor_initials": self.actor[1], "persistent": self.ledger.persistent,
                 "memory_note": None if self.ledger.persistent else Ledger.note_memory, "steps": self.steps, "timings": self.timings,
                 "time_to_converge": time_to_converge(self.steps, self.timings),
-                "tables": table_summary(self, final), "held_back": held_back(self.conn, self.base, self.order, self.names), "out_of_scope": self.out_rows,
+                "tables": tables, "held_back": held_back(self.conn, self.base, self.order, self.names), "out_of_scope": self.out_rows,
                 "unchanged": [{"table_id": t, "table_name": self.names.get(t, t), "action": a, "run_id": r} for (t, a), r in sorted(self.done_before.items())],
+                "uncounted_links": [{"table_id": t, "table_name": self.names.get(t, t)} for t in self.uncounted],
                 "known_good": known_good(self.ledger, self.env, self.ws, self.names), "files": self.files}
 
 
@@ -963,8 +967,93 @@ def table_summary(run, final):
         top = next((c for c in causes if c["class"] == cls), None)
         key = _fix_key(top, cls)
         out.append({"table_id": t, "table_name": run.names.get(t, t), "state": st["state"], "class": cls, "reasons": st["reasons"], "causes": causes if cls != "done" else [],
-                    "fix": FIX[key] if key else None, "fix_link": fix_link(key, t)})
+                    "fix_key": key})
     return out
+
+
+def refused_records(run, table_id):
+    """The records Planning did not take in the table's latest load (this run's, else the log's; a skipped step keeps the earlier one), never more than are still not loaded."""
+    last = run.ledger.last_row(run.env, run.ws, table_id, "run_table")
+    if not last or not last["records_failed"]:
+        return 0
+    registered = _count(run.conn, "SELECT COUNT(*) FROM source_records WHERE base_id=? AND table_id=?", (run.base, table_id))
+    return min(last["records_failed"], max(0, registered - _mapped(run.conn, run.base, table_id, run.env, run.ws)))
+
+
+def records_all_loaded(run, table_id):
+    """True when the table has registered records and every one is in Planning: a link still waiting on it points to a record that is not among them."""
+    registered = _count(run.conn, "SELECT COUNT(*) FROM source_records WHERE base_id=? AND table_id=?", (run.base, table_id))
+    return bool(registered) and _mapped(run.conn, run.base, table_id, run.env, run.ws) >= registered
+
+
+# What fixes links that wait on a table whose registered records are all in Planning.
+NOT_AMONG = "not among the records loaded from it: save its records again in Stage 1, then run it on Git-R-Done."
+
+
+def records_fix_key(run, table_id):
+    """The fix that gets the table's RECORDS into Planning, which is what other tables' links wait for (a problem with the table's own links does not hold them up)."""
+    if extract_hash(run.extract, run.base, table_id) == "none":
+        return "extract"
+    mine = [s for s in run.steps if s["table_id"] == table_id and s["action"] == "run_table" and s["outcome_class"] != "skipped"]
+    if mine and mine[-1]["causes"]:
+        cls = worst({c["class"] for c in mine[-1]["causes"]})
+        return _fix_key(next(c for c in mine[-1]["causes"] if c["class"] == cls), cls)
+    last = run.ledger.last_row(run.env, run.ws, table_id, "run_table")
+    cls = last["outcome_class"] if last else None
+    return "waiting" if cls in (None, "done", "cancelled") else CLASS_FIX.get(cls, "unknown")
+
+
+def number_the_blocking(run, tables):
+    """Add to each table of table_summary: refused (records), links_waiting_on (links in other tables waiting on its records), fix (the sentence naming the table to fix first),
+    fix_table_id and fix_link. Returns the tables whose links could not be counted (no readable saved file)."""
+    try:
+        waits, unread = bk.waiting_links(run.conn, run.base, run.env, run.ws, run.links, run.extract)
+        refused = {t["table_id"]: refused_records(run, t["table_id"]) for t in tables}
+    except Exception:                                        # the numbers are an extra: a failure here never loses the result of the run
+        waits, unread, refused = {}, sorted(t for t in run.links if run.links[t]), {}
+    on = bk.by_target(waits)
+    by_id = {t["table_id"]: t for t in tables}
+    name_of = lambda t: run.names.get(t, t)
+    named = lambda t: nr.ref(name_of(t), t)
+    done = {t["table_id"] for t in tables if t["class"] == "done"}
+    loaded = done | {t for t in on if records_all_loaded(run, t)} | {t["table_id"] for t in tables if records_all_loaded(run, t["table_id"])}
+    stops = loaded | {t["table_id"] for t in tables if refused.get(t["table_id"]) or t["fix_key"] != "waiting"}
+    for t in tables:
+        tid, own = t["table_id"], t.pop("fix_key")
+        t.update(refused=refused.get(tid, 0), links_waiting_on=on.get(tid, 0), fix=None, fix_link=None, fix_table_id=None)
+        if tid in done:
+            continue
+        path = bk.chain(tid, waits, stops, name_of) if own == "waiting" and not t["refused"] else []
+        if path:
+            first, direct = path[-1], path[0]
+            why = "%d link(s) of this table wait on records of %s" % (waits[tid][direct], named(direct))
+            if first != direct:
+                why += ", and following what that table waits on leads here"
+            if first in loaded:
+                key = "extract"
+                text = "%s. The records waited for are %s" % (why, NOT_AMONG)
+            else:
+                key = records_fix_key(run, first) if first in by_id else "unknown"
+                text = "%s. %s" % (why, FIX[key])
+            text = "Fix %s first: %s" % (named(first), text)
+        else:
+            first = tid
+            key = records_fix_key(run, tid) if t["refused"] or (t["links_waiting_on"] and tid not in loaded) else own
+            if key == "waiting" and tid in loaded:                    # nothing of its own left to load: say what its waiting links need
+                key = "extract"
+            text = "Fix %s first. %s" % (named(tid), FIX[key])
+            if key != own and own not in ("waiting", "unknown"):
+                text += " Then, in the same table: %s" % FIX[own]
+            if t["links_waiting_on"] and tid in loaded:
+                text += " Links of other tables wait on records that are %s" % NOT_AMONG
+        t.update(fix=text, fix_table_id=first, fix_link=fix_link(key, first))
+    return unread
+
+
+def not_done_order(tables):
+    """The tables not done, the one most links wait on first; then by class (needs decision first), then by name."""
+    rank = {c: i for i, c in enumerate(SEVERITY + ("cancelled",))}
+    return sorted([t for t in tables if t["class"] != "done"], key=lambda t: (-t["links_waiting_on"], rank.get(t["class"], len(rank)), t["table_name"].lower(), t["table_id"]))
 
 
 def _fix_key(top, cls):

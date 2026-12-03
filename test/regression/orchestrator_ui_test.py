@@ -101,6 +101,9 @@ try:
               and "Save the table's records" in pg.inner_text("#notDoneGrid"), pg.inner_text("#notDoneGrid"))
         fl = pg.eval_on_selector_all("#notDoneGrid a.fix-link", "as => as.map(a => [a.getAttribute('href'), a.target, a.rel, a.textContent])")
         check("what unblocks it links to the page where the fix is made, in a new tab", ["/stage1#step5", "_blank", "noopener", "Open Stage 1, step 5"] in fl, fl)
+        heads = pg.eval_on_selector_all("#notDoneGrid thead th", "ths => ths.map(t => t.textContent)")
+        check("tables not done shows refused records and the links waiting on each, and names the table to fix first", heads[2:4] == ["Refused records", "Links waiting on it"]
+              and "Fix [Pending]" in pg.inner_text("#notDoneGrid"), (heads, pg.inner_text("#notDoneGrid")))
         sl = pg.eval_on_selector_all("p.hint a[href='/names#tablesCard']", "as => as.map(a => a.target)")
         check("both out-of-scope hints link to the table scope on the Names page, in a new tab", sl == ["_blank", "_blank"], sl)
         check("the timing table has every phase, round and the whole run", "whole run" in pg.inner_text("#timeGrid") and "A" in pg.inner_text("#timeGrid") and "B" in pg.inner_text("#timeGrid"))

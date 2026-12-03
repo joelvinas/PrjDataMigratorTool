@@ -116,9 +116,11 @@
     <thead><tr><th>What</th><th class="num">Value</th></tr></thead><tbody></tbody>
   </table></div>
   <p id="reportLink" class="hint"></p>
-  <h3>Tables not done (needs decision first)</h3>
+  <h3>Tables not done (most links waiting first)</h3>
+  <p class="hint">Refused records: records Planning did not take in the table's latest load. Links waiting on it: links in other tables that point to a record of this table that is not in Planning yet.</p>
+  <div id="uncountedMsg" class="msg"></div>
   <div class="tablewin" id="notDoneWin"><table id="notDoneGrid" class="grid compact">
-    <thead><tr><th>Class</th><th>Table</th><th>Causes</th><th>What unblocks it</th><th>Try again</th></tr></thead><tbody></tbody>
+    <thead><tr><th>Class</th><th>Table</th><th class="num">Refused records</th><th class="num">Links waiting on it</th><th>Causes</th><th>What unblocks it</th><th>Try again</th></tr></thead><tbody></tbody>
   </table></div>
   <h3>Skipped steps</h3>
   <div class="tablewin" id="skipWin"><table id="skipGrid" class="grid compact">
