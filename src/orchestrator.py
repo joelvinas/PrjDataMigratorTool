@@ -10,7 +10,8 @@ CLASSIFIED (classify_table, classify_links: deterministic code from the step's r
 
 Failure memory: each step has an input FINGERPRINT (a SHA-256 over named components, each an ID, a count or a hash, never a value). A step whose last outcome was needs_decision, data or
 structural is skipped while its fingerprint is unchanged ("same inputs as the failed run X") and runs again as soon as a component changes; the report names what changed. One
-exception (owner, 3 December 2026): a links step that ALSO had a transient failure runs again (beside_refusal), so one refused reference field cannot keep the other fields unlinked. A person's
+exception (owner, 3 December 2026): a step that ALSO had a transient failure runs again (beside_refusal), so one refused field cannot keep the other fields unlinked or the other
+records unloaded. A person's
 "Try again" (orchestrator_retry_requests) is one component, for fixes the fingerprint cannot see. "Ignore failure memory" runs every step once.
 
 The log (migration 031) is an ACTION LOG: orchestrator_runs (written at start), orchestrator_events (round, phase, cancel and end events) and orchestrator_steps; no row is ever changed.
@@ -569,10 +570,17 @@ def waiting_text(total, by_field):
     return "%d link(s) wait: %s" % (total, ", ".join(parts))
 
 
-def beside_refusal(action, cls, causes):
-    """True when a step whose class failure memory would skip ALSO had a transient failure, which only another try can clear. Without this, one refused reference field (data,
-    needs_decision or structural) would keep the links of the table's other fields unset."""
-    return action == "run_links" and cls in MEMORY_CLASSES and any(c["class"] == "transient" for c in causes)
+def beside_refusal(action, cls, causes, res):
+    """True when a step whose class failure memory would skip ALSO had a transient failure, which only another try can clear. Without this, one refused field (data, needs_decision
+    or structural) would keep the table's other links unset or its other records unloaded. A Go step is NOT tried again by this rule when trying again could do harm: a record had
+    no usable answer and so may exist already (it would be created twice), the record type itself failed, or something clashed by name (a second try may adopt the item that holds
+    the name, loadrun.run_plan)."""
+    if cls not in MEMORY_CLASSES or not any(c["class"] == "transient" for c in causes):
+        return False
+    if action != "run_table":
+        return True
+    res = res or {}
+    return not ((res.get("records") or {}).get("may_exist") or (res.get("record_type") or {}).get("outcome") == "failed" or any(c["fix"] == "name_clash" for c in causes))
 
 
 def retries_beside(row):
@@ -809,7 +817,7 @@ class Run(object):
         if files:
             self.files.setdefault(table_id, {})[action] = files
         fp, parts = self._fp(table_id, action)                      # the inputs as they stand when the step ends: its own output (records loaded) is not a change next time
-        if beside_refusal(action, cls, causes):
+        if beside_refusal(action, cls, causes, res):
             parts[RETRY_MARK] = 1                                   # a context part: stored, not hashed
         row = self._row(rnd, table_id, action, started, self.clock() - t0, cls, fp, parts, calls, counts, codes, detail_of(causes))
         return self._record(row, causes, changed, extra={"files": files or []})

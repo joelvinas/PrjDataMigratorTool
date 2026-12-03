@@ -31,7 +31,7 @@ class Resp(object):
 
 class Fake(object):
     """A fake Planning. Knobs: refuse_names (field display names refused with a 400 in every type), extra_refs {record type name: n reference fields it already has},
-    fail_records {record type name: [statuses to answer the next bulk record creates with]}, fail_links {record type name: [statuses for the next bulk link updates]}."""
+    fail_records {record type name: [statuses to answer the next bulk record creates with, or "unmatched" for a reply with no results list]}, fail_links {record type name: [statuses for the next bulk link updates]}."""
     def __init__(self):
         self.reqs, self.n, self.r = [], 0, 0
         self.fields, self.types, self.primary, self.records, self.links = {}, {}, {}, {}, {}
@@ -110,6 +110,8 @@ class Fake(object):
             queue = self.fail_records.get(self.types.get(rt), [])
             if queue:
                 st = queue.pop(0)
+                if st == "unmatched":
+                    return Resp(201, {})
                 self._err(full, st, "WRITE_CONFLICT" if st == 409 else "SERVER_ERROR")
             out = []
             for i, _ in enumerate(body):

@@ -155,9 +155,29 @@ parts = [json.loads(x[0]) for x in q(db, "select fingerprint_parts_json from orc
 check("the mark is a context part of the log, left out of the fingerprint", any(oc.RETRY_MARK in p for p in parts) and oc.RETRY_MARK.startswith(oc.CTX))
 check("no record value or Planning message reaches the Run everything log", not any(of.SECRET in json.dumps(q(db, "select * from %s" % t)) for t in oc.LOG_TABLES))
 
-uc = lambda cls, *c: oc.beside_refusal("run_links", cls, [{"class": x} for x in c])
+uc = lambda cls, *c: oc.beside_refusal("run_links", cls, [{"class": x, "fix": "x"} for x in c], {})
 check("only a transient failure beside a remembered class counts: not unknown, not data alone, not a transient step", uc("data", "data", "transient") and uc("needs_decision", "needs_decision", "transient")
       and not uc("needs_decision", "unknown", "data") and not uc("data", "data", "waiting") and not uc("transient", "transient"))
+
+# ---- 3c. the same for a Go step: a refused field beside a transient failure of the records
+def go_run(name, fail):
+    db, ex = setup(name, hard=True)
+    fk = of.Fake(); fk.refuse_names.add("Bad Field"); fk.fail_records["Beta"] = list(fail)
+    r = run(db, ex, fk)
+    sends = [x for x in fk.reqs if x[0] == "POST" and x[1].split("?")[0].endswith("/records/bulk") and fk.types.get(x[1].split("/record-types/")[1].split("/")[0]) == "Beta"]
+    return db, ex, fk, r, step(r, "Beta", "run_table"), sends
+
+
+db, ex, fk, r, b, sends = go_run("gobusy", [500] * 3)
+check("a Go step with a refused field is tried again for its records' transient failure, and they load", [s["outcome_class"] for s in b] == ["data", "data"]
+      and (b[0]["records_done"], b[1]["records_done"]) == (0, 2), [(s["round"], s["outcome_class"], s["records_done"]) for s in b])
+db, ex, fk, r, b, sends = go_run("gounmatched", ["unmatched"])
+check("records that may exist already are NOT sent again by that rule", [s["outcome_class"] for s in b] == ["data"] and len(sends) == 1
+      and any(c["class"] == "transient" for c in b[0]["causes"]), (len(sends), b))
+check("nor on the next Go: the step is skipped", [s["outcome_class"] for s in step(run(db, ex, fk), "Beta", "run_table")] == ["skipped"])
+gc = lambda res, fix="x", cls="data": oc.beside_refusal("run_table", cls, [{"class": cls, "fix": fix}, {"class": "transient", "fix": "transient"}], res)
+check("a Go step is not tried again beside a name clash, a failed record type or a record that may exist", gc({}) and not gc({}, "name_clash", "needs_decision")
+      and not gc({"record_type": {"outcome": "failed"}}) and not gc({"records": {"may_exist": 1}}))
 
 # ---- 4. the hard base: every class from its trigger, and the run stops when a round makes no progress
 hard_db, hard_ex = setup("hard", hard=True)
