@@ -30,7 +30,6 @@ schema = {"tables": [{"id": "tblLk0000000001", "name": "Orders", "primaryFieldId
     {"id": "tblLk0000000002", "name": "Visits", "primaryFieldId": "fldM01", "views": [], "fields": [fld("M01", "Visit Name"), fld("M02", "Place", "multipleSelects", choices(PLACES[:5]))]}]}
 post("/api/db/create", {"path": "lookups_api.db"})
 _c = sqlite3.connect("lookups_api.db"); tf.strip_drafts(_c); _c.close()   # an older database: the library now holds 021 to 025
-post("/api/db/connect", {"path": "lookups_api.db"})
 _, r = post("/api/schema/ingest", {"base_id": BASE, "source": "json", "schema_json": json.dumps(schema)})
 check("fabricated schema ingested", r.get("tables") == 2 and r.get("fields") == 6, r)
 
@@ -51,9 +50,10 @@ check("the threshold is counted in the summary", rv["counts"]["select_fields"] =
 check("a bad threshold or base is refused", get("/api/lookups/review?base_id=" + BASE + "&threshold=0")[0] == 400 and get("/api/lookups/review?base_id=nope")[0] == 400)
 s, e = post("/api/lookups/assign", A(field_ids=["fldL02"], list_name="Places")); check("saving is refused with a plain message until the migration is applied", s == 409 and "migration 024" in e["error"], e)
 
-# ---- connect reports 024 as pending, and the script applies it
+# ---- connect applies 024 (and the other drafts); the script does the same from the command line
 s, r = post("/api/db/connect", {"path": "lookups_api.db"})
-check("connect names migration 024 among the pending drafts", s == 200 and 24 in [p["migration"] for p in r["pending_migrations"]], r.get("pending_migrations"))
+check("connect applies migration 024 and leaves nothing pending", s == 200 and 24 in r.get("applied_migrations", []) and r["pending_migrations"] == [], (r.get("applied_migrations"), r.get("pending_migrations")))
+_c = sqlite3.connect("lookups_api.db"); _c.execute("drop table lookup_list_events"); _c.execute("drop table field_lookup_decisions"); _c.execute("drop table lookup_lists"); _c.commit(); _c.close()
 p = subprocess.run([sys.executable, os.path.join("sql", "apply_migrations.py"), "lookups_api.db"], capture_output=True, text=True)
 check("the script applies the drafts", p.returncode == 0 and "024" in p.stdout, p.stdout + p.stderr)
 s, rv = get("/api/lookups/review?base_id=" + BASE + "&threshold=5"); check("after the migration the page is ready", rv["ready"] is True and rv["missing"] == [])

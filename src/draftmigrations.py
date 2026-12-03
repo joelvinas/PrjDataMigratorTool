@@ -9,13 +9,16 @@ Schema only: no record value is read or written.
 import os
 
 SQL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sql")
-FILES = {21: "migration_021_add_data_type_mapping.sql", 22: "migration_022_add_core_display_type.sql", 23: "migration_023_add_rule_text_and_new_types.sql", 24: "migration_024_add_lookup_lists.sql", 25: "migration_025_add_emergency_field_results.sql", 26: "migration_026_add_core_field_crosswalk.sql", 27: "migration_027_add_calculated_fields.sql", 28: "migration_028_add_calc_valid_forms.sql", 29: "migration_029_add_rekey_decisions.sql", 31: "migration_031_add_orchestrator_ledger.sql"}
+FILES = {21: "migration_021_add_data_type_mapping.sql", 22: "migration_022_add_core_display_type.sql", 23: "migration_023_add_rule_text_and_new_types.sql", 24: "migration_024_add_lookup_lists.sql", 25: "migration_025_add_emergency_field_results.sql", 26: "migration_026_add_core_field_crosswalk.sql", 27: "migration_027_add_calculated_fields.sql", 28: "migration_028_add_calc_valid_forms.sql", 29: "migration_029_add_rekey_decisions.sql", 30: "migration_030_add_link_results.sql", 31: "migration_031_add_orchestrator_ledger.sql", 32: "migration_032_add_prune_ledger.sql", 33: "migration_033_add_recalc_decisions.sql"}
 TABLES_024 = ("lookup_lists", "field_lookup_decisions", "lookup_list_events")
 TABLES_025 = ("emergency_field_results",)
 TABLES_026 = ("core_field_crosswalk",)
 TABLES_027 = ("calc_preflight_runs", "calc_preflight_items", "calc_formula_crosswalk", "calc_push_items", "calc_push_log")
 TABLES_028 = ("calc_valid_forms",)
 TABLES_029 = ("rekey_decisions",)
+TABLES_030 = ("emergency_link_runs", "emergency_link_results")
+TABLES_032 = ("prune_runs", "prune_events", "prune_items")
+TABLES_033 = ("recalc_decisions",)
 TABLES_031 = ("orchestrator_runs", "orchestrator_events", "orchestrator_steps", "orchestrator_retry_requests")
 TABLES_021 = ("data_type_defaults", "field_type_decisions", "data_type_events")
 
@@ -62,9 +65,18 @@ def pending(conn):
     m29 = [t for t in TABLES_029 if t not in have]
     if m29:
         out.append({"migration": 29, "missing": m29})
+    m30 = [t for t in TABLES_030 if t not in have]
+    if "emergency_field_results" in have and "implemented_planning_type" not in _columns(conn, "emergency_field_results"):
+        m30.append("emergency_field_results.implemented_planning_type")
+    if m30:
+        out.append({"migration": 30, "missing": m30})
     m31 = [t for t in TABLES_031 if t not in have]
     if m31:
         out.append({"migration": 31, "missing": m31})
+    for n, tables in ((32, TABLES_032), (33, TABLES_033)):
+        m = [t for t in tables if t not in have]
+        if m:
+            out.append({"migration": n, "missing": m})
     return out
 
 
@@ -72,9 +84,10 @@ def describe(items):
     """One plain sentence for the Setup page and the command line, or '' when nothing is pending."""
     if not items:
         return ""
-    return ("The data type mapping, the lookup lists, the Git-R-Done results table, the Core field crosswalk, the calculated fields tables, the list of valid forms the re-key decisions or the Run everything action log are not set up in this database yet (migration%s %s). Back up the file, then run: "
-            "python sql/apply_migrations.py <this database file>, and connect again. Until then the Data types and Lookup lists pages can show values but not save them, and Git-R-Done does not save its field results to the database, the Core fields page does not keep its crosswalk between runs, the calculated fields page cannot save a preflight, its list of valid forms is kept in memory only, and Run everything keeps its log for one run only (no failure memory, replay or Resume after a restart)."
-            % ("s" if len(items) > 1 else "", ", ".join("%03d" % i["migration"] for i in items)))
+    return ("These migrations are not set up in this database yet: %s (%s). Connecting applies them (additive only: nothing is renamed or dropped), so this means they could not be applied. "
+            "Back up the file, then run: python sql/apply_migrations.py <this database file>, and connect again. Until then the pages that need them can show values but not save them "
+            "(Data types, Lookup lists, Core fields, calculated fields, Git-R-Done results and Run everything's log, Run prune, the recalculation choices)."
+            % (", ".join("%03d" % i["migration"] for i in items), "; ".join("%03d: %s" % (i["migration"], ", ".join(i["missing"])) for i in items)))
 
 
 VIEW_022 = "CREATE VIEW IF NOT EXISTS field_data_types AS SELECT airtable_field_id, target_type AS planning_target_type, core_target_type, core_display_type FROM field_names;"
@@ -141,8 +154,19 @@ def apply(conn):
         run(28)
     if 29 in todo:
         run(29)
+    if 30 in todo:   # its one ALTER TABLE ADD COLUMN cannot be repeated, so it runs only while the column is missing
+        text = open(os.path.join(SQL, FILES[30]), encoding="utf-8").read()
+        alter = "ALTER TABLE emergency_field_results ADD COLUMN implemented_planning_type TEXT;"
+        conn.executescript(text.replace(alter, ""))
+        if "implemented_planning_type" not in _columns(conn, "emergency_field_results"):
+            conn.execute(alter)
+        ran.append(30)
     if 31 in todo:
         run(31)
+    if 32 in todo:
+        run(32)
+    if 33 in todo:
+        run(33)
     conn.commit()
     seed(conn)   # a database built from the library has the tables but not the default mapping rows or the view
     return ran

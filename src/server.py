@@ -1350,6 +1350,18 @@ def inspect_db(conn):
             "pending_migrations": pend, "pending_message": draftmigrations.describe(pend)}
 
 
+def _apply_pending(conn, info):
+    """Connecting applies the draft migrations the database still lacks (draftmigrations: 021 to 033, additive and repeatable) and inspects again. If one cannot be applied the
+    database is left as it was, the pending list stays, and the reason is added to the message."""
+    if not info["pending_migrations"]:
+        return info
+    try:
+        ran = draftmigrations.apply(conn)
+    except (ValueError, sqlite3.Error) as e:
+        return dict(info, pending_message="%s Reason: %s" % (info["pending_message"], scrub(e)))
+    return dict(inspect_db(conn), applied_migrations=ran)
+
+
 def _connect_result(path, info):
     ready = not info["missing_tables"] and not info["column_problems"]
     if ready:
@@ -1370,10 +1382,12 @@ def api_db_connect(body):
                 "message": "That file does not exist yet. You can create it with the finalized schema."}
     try:
         with db(path) as conn:
-            info = inspect_db(conn)
+            info = _apply_pending(conn, inspect_db(conn))
     except sqlite3.DatabaseError:
         raise AppError("That file exists but is not a SQLite database (or is damaged). Choose another file.")
     result = _connect_result(path, info)
+    if info.get("applied_migrations"):
+        result["message"] = "Applied migration(s) %s (additive: new tables and columns only)." % ", ".join("%03d" % n for n in info["applied_migrations"])
     if info["column_problems"]:
         result["message"] = ("Some existing tables do not have the expected columns. This app never alters "
                              "existing tables. Run: python sql/apply_migrations.py <this database file> "
@@ -1403,7 +1417,7 @@ def api_db_create(body):
                         conn.execute(sql)
             if "data_type_defaults" in to_create:
                 draftmigrations.seed(conn)   # the view and the default type mapping (migrations 022, 021, 023)
-            info = inspect_db(conn)
+            info = _apply_pending(conn, inspect_db(conn))
     except sqlite3.DatabaseError as e:
         raise DbError("Could not create the tables: %s. Nothing was changed." % scrub(e))
     result = _connect_result(path, info)

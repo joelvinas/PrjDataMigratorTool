@@ -26,7 +26,10 @@ def wait_job():
 
 srv = fx.start()
 fx.build()
-post("/api/db/connect", {"path": DBF})
+post("/api/db/connect", {"path": DBF})   # connecting applies 032 and 033; these tests start without them
+_d = sqlite3.connect(DBF)
+for _t in ("prune_items", "prune_events", "prune_runs"): _d.execute("drop table if exists " + _t)
+_d.commit(); _d.close()
 orig = fx.set_config()
 try:
     conf = lambda t: {"table_id": t, "workspace_id": "wsDev"}
@@ -38,6 +41,7 @@ try:
     with sync_playwright() as p:
         br = p.chromium.launch()
         pg = br.new_page(viewport={"width": 1200, "height": 1000})
+        pg.route("**/api/db/connect", lambda r: r.fulfill(status=200, content_type="application/json", body='{"ready": true, "exists": true, "counts": {}, "foreign_keys": true, "pending_migrations": [], "pending_message": ""}'))   # a page load connects, and connecting applies 032 and 033; this test needs them missing
         errors, dialogs = [], []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))

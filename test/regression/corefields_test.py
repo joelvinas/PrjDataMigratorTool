@@ -208,7 +208,7 @@ c = sqlite3.connect(":memory:"); c.row_factory = sqlite3.Row
 c.executescript(open(os.path.join(ROOT, "sql", "DatabaseSchemaLibrary.sql"), encoding="utf-8").read())
 check("a database from the library already has the crosswalk table and migration 026 is not pending", 26 not in [i["migration"] for i in dm.pending(c)] and c.execute("select 1 from sqlite_master where name='core_field_crosswalk'").fetchone())
 c.execute("drop table core_field_crosswalk")
-check("a database made before it reports 026 as pending", 26 in [i["migration"] for i in dm.pending(c)] and "Core field crosswalk" in dm.describe(dm.pending(c)))
+check("a database made before it reports 026 as pending", 26 in [i["migration"] for i in dm.pending(c)] and "core_field_crosswalk" in dm.describe(dm.pending(c)))
 sql026 = open(os.path.join(ROOT, "sql", "migration_026_add_core_field_crosswalk.sql"), encoding="utf-8").read()
 c.executescript(sql026); c.executescript(sql026)
 check("migration 026 can be run twice and then is no longer pending", 26 not in [i["migration"] for i in dm.pending(c)])
