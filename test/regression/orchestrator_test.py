@@ -106,6 +106,12 @@ check("429, 5xx and no answer are transient; 400 is data; 401 and 403 need a per
 check("the codes kept are the status and Planning's code only, never the message", oc.codes_of('HTTP 400: {"code": "BAD_X", "message": "%s"}' % of.SECRET) == ["BAD_X", "HTTP 400"])
 check("several problems: the most severe class wins", oc.worst({"waiting", "data", "transient"}) == "data" and oc.worst({"structural", "needs_decision"}) == "needs_decision")
 
+nocode = [ec("Planning refused this %s (no error code)" % w, "write") for w in ("record", "update")]
+check("a refusal with no error code is unknown, not transient", nocode == [("unknown", "no_code")] * 2, nocode)
+cl, ca = oc.classify_links({"failures": [{"record_id": "recX", "reason": "Planning refused this update (no error code)"}]}, set(), {})
+check("its step is stored as needs_decision (the log has no unknown) while the cause and the detail say unknown", cl == "needs_decision" and [c["class"] for c in ca] == ["unknown"]
+      and oc.detail_of(ca).startswith("unknown: 1 record(s) were refused"), (cl, ca))
+
 # ---- 4. the hard base: every class from its trigger, and the run stops when a round makes no progress
 hard_db, hard_ex = setup("hard", hard=True)
 hfk = of.Fake(); hfk.refuse_names.add("Bad Field"); hfk.extra_refs["Delta"] = 30

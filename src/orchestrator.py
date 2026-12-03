@@ -53,12 +53,13 @@ PRODUCTION_REFUSED = "Run everything does not run on the production stage: the p
 STALE_HOURS = 12                                 # an unfinished run whose last event is this old is stale
 ACTIONS = ("run_table", "run_links")
 PHASE_OF = {"run_table": "A", "run_links": "B"}
-SEVERITY = ("needs_decision", "structural", "data", "transient", "partial", "waiting", "done")      # most severe first
+SEVERITY = ("needs_decision", "unknown", "structural", "data", "transient", "partial", "waiting", "done")      # most severe first
 MEMORY_CLASSES = ("needs_decision", "data", "structural")           # skipped while the fingerprint is unchanged
 RETRY_CLASSES = ("transient", "waiting", "partial", "cancelled")    # run again in the next round
 LOG_TABLES = dm.TABLES_031
 CTX = "ctx:"                                       # a fingerprint part kept for context only: stored with the step, left out of the hash
 DETAIL_MAX = 500
+NO_CODE = "(no error code)"                       # how planningtransport words a refusal that carried no code
 STATUSES = ("converged", "stopped_no_progress", "round_cap", "cancelled", "failed", "stale", "ended_by_person")
 
 FIX = {"direction": "Decide the direction of the link pair on the Link directions page.",
@@ -73,6 +74,7 @@ FIX = {"direction": "Decide the direction of the link pair on the Link direction
        "waiting": "Load the target table: its records or record type are not in Planning yet.",
        "transient": "Run again later: Planning was busy or could not be reached.",
        "phase_a": "Run the table's own load first (its record type is not in Planning yet).",
+       "no_code": "Planning refused without an error code: look at the listed records in the Git-R-Done report and in Planning, then press Try again for this step.",
        "unknown": "Look at the Git-R-Done report of this step."}
 CLASS_FIX = {"data": "data", "waiting": "waiting", "transient": "transient", "partial": "waiting"}      # when the cause itself names no fix (an outcome carried from the log)
 # The page of this app where a fix is made, shown as a link beside the fix on Run everything: (path, label). "{table_id}" is filled with the table's ID. A fix that is made
@@ -82,6 +84,7 @@ FIX_LINK = {"direction": ("/stage1?table={table_id}#linkdirections", "Link direc
             "extract": ("/stage1#step5", "Stage 1, step 5"),
             "data": ("/datatypes", "Data types"),
             "not_found": ("/emergency", "Git-R-Done"),
+            "no_code": ("/emergency", "Git-R-Done"),
             "unknown": ("/emergency", "Git-R-Done")}
 
 
@@ -411,13 +414,15 @@ def codes_of(text):
 def error_class(text, context, status=None):
     """(class, fix key) for one error. `context` is what the call was doing: create (a record type or field), write (records or links) or read. A 409 is judged by context
     (owner, 28 November 2026): on a create it is a name clash a person must resolve (an earlier interrupted try is adopted by the runner before it gets here); on a write or read it
-    is a write conflict, tried again."""
+    is a write conflict, tried again. A refusal with no error code (and no HTTP status) is unknown, not transient (owner, 3 December 2026): nothing says repeating it can help."""
     t = str(text or "")
     if status is None:
         m = _HTTP.search(t)
         status = int(m.group(1)) if m else None
     if "FIELD_DISPLAY_NAME_NOT_UNIQUE" in t or "an item with this name exists" in t or (status == 409 and context == "create"):
         return "needs_decision", "name_clash"
+    if status is None and NO_CODE in t:
+        return "unknown", "no_code"
     if status is None:
         return "transient", "transient"                       # nothing came back (a dropped connection, a timeout)
     if status == 409 or status == 429 or status >= 500:
@@ -431,6 +436,12 @@ def error_class(text, context, status=None):
     return "transient", "transient"
 
 
+def step_class(cls):
+    """The class a STEP or table carries for a cause's class. The log's outcome_class (migration 031) has no 'unknown', and an unknown refusal needs a person to look, so a step is
+    stored as needs_decision; its causes and detail still say unknown."""
+    return "needs_decision" if cls == "unknown" else cls
+
+
 def worst(classes):
     for c in SEVERITY:
         if c in classes:
@@ -442,7 +453,7 @@ def _verdict(causes, progress, cancelled):
     """The step's class from its causes [{class, text, fix, codes}]: cancelled first, then the most severe; waiting with progress made is partial."""
     if cancelled:
         return "cancelled"
-    cls = worst({c["class"] for c in causes})
+    cls = step_class(worst({c["class"] for c in causes}))
     if cls == "waiting" and progress:
         return "partial"
     return cls
@@ -964,7 +975,7 @@ def table_summary(run, final):
             cls = "done"
         else:
             cls = worst(bad) if bad else ("cancelled" if "cancelled" in classes else ("done" if st["state"] == "done" else "waiting"))
-        top = next((c for c in causes if c["class"] == cls), None)
+        top = next((c for c in causes if step_class(c["class"]) == cls), None)
         key = _fix_key(top, cls)
         out.append({"table_id": t, "table_name": run.names.get(t, t), "state": st["state"], "class": cls, "reasons": st["reasons"], "causes": causes if cls != "done" else [],
                     "fix_key": key})
@@ -997,7 +1008,7 @@ def records_fix_key(run, table_id):
     mine = [s for s in run.steps if s["table_id"] == table_id and s["action"] == "run_table" and s["outcome_class"] != "skipped"]
     if mine and mine[-1]["causes"]:
         cls = worst({c["class"] for c in mine[-1]["causes"]})
-        return _fix_key(next(c for c in mine[-1]["causes"] if c["class"] == cls), cls)
+        return _fix_key(next(c for c in mine[-1]["causes"] if c["class"] == cls), step_class(cls))
     last = run.ledger.last_row(run.env, run.ws, table_id, "run_table")
     cls = last["outcome_class"] if last else None
     return "waiting" if cls in (None, "done", "cancelled") else CLASS_FIX.get(cls, "unknown")
