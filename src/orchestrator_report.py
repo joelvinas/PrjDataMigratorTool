@@ -63,6 +63,12 @@ def _grid(label, heads, rows, min_width=900):
     return "".join(h)
 
 
+def _empty_fields(table):
+    """The fields named in a table's causes that a person may abandon (on the Run everything page; this file cannot), each with its null count."""
+    return "; ".join("%s in %s (null count %d of %d rows)" % (nr.ref(o["field_name"], o["field_id"]), nr.ref(o["table_name"], o["table_id"]), o["nulls"], o["rows"])
+                     for o in table.get("abandon") or [] if o["can_abandon"])
+
+
 def report_html(result, css, redact=lambda t: t):
     r = result
     R = lambda x: _e(redact("" if x is None else str(x)))
@@ -96,9 +102,9 @@ def report_html(result, css, redact=lambda t: t):
     else:
         h.append("<p>The table most links wait on comes first. Refused records: records Planning did not take in the table's latest load. Links waiting on it: links in other tables that "
                  "point to a record of this table that is not in Planning yet.</p>")
-        h.append(_grid("Tables not done", ["Table", "Class", "Refused records", "Links waiting on it", "Causes", "What unblocks it", "Why another pass"],
+        h.append(_grid("Tables not done", ["Table", "Class", "Refused records", "Links waiting on it", "Causes", "What unblocks it", "Empty fields a person can abandon", "Why another pass"],
                        [[R("%s (%s)" % (t["table_name"], t["table_id"])), R(CLASS_NAME.get(t["class"], t["class"])), R(t["refused"]), R(t["links_waiting_on"]),
-                         H("; ".join(c["text"] + nr.codes(c["codes"]) for c in t["causes"])), H(t["fix"]), H("; ".join(t["reasons"]))] for t in oc.not_done_order(r["tables"])], 1300))
+                         H("; ".join(c["text"] + nr.codes(c["codes"]) for c in t["causes"])), H(t["fix"]), H(_empty_fields(t)), H("; ".join(t["reasons"]))] for t in oc.not_done_order(r["tables"])], 1500))
     if r.get("uncounted_links"):
         h.append("<p>%s</p>" % H("Links from these tables are not counted, because their saved record file could not be read: %s." % nr.refs(
             (x["table_name"], x["table_id"]) for x in r["uncounted_links"])))

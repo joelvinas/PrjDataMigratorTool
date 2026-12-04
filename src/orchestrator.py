@@ -37,6 +37,7 @@ import time
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
+import abandonoffer as ao
 import blocking as bk
 import draftmigrations as dm
 import emergency as em
@@ -947,6 +948,7 @@ class Run(object):
         """What the page and the report show. Names, IDs, counts, classes, codes and durations only."""
         tables = table_summary(self, final)
         self.uncounted = number_the_blocking(self, tables)
+        attach_offers(self, tables)
         return {"run_id": self.run_id, "base_id": self.base, "stage": self.env, "workspace_id": self.ws, "status": self.status, "error": error, "rounds_run": self.rounds,
                 "round_cap": self.round_cap, "started_at": self.started_at, "finished_at": utc_now(), "total_seconds": self.total, "ignore_memory": self.ignore_memory,
                 "resumed_from": self.resume_of, "actor_name": self.actor[0], "actor_initials": self.actor[1], "persistent": self.ledger.persistent,
@@ -956,6 +958,16 @@ class Run(object):
                 "unchanged": [{"table_id": t, "table_name": self.names.get(t, t), "action": a, "run_id": r} for (t, a), r in sorted(self.done_before.items())],
                 "uncounted_links": [{"table_id": t, "table_name": self.names.get(t, t)} for t in self.uncounted],
                 "known_good": known_good(self.ledger, self.env, self.ws, self.names), "files": self.files}
+
+
+def attach_offers(run, tables):
+    """Add to each table of table_summary `abandon`: the fields its causes name and whether a person may abandon each (abandonoffer.py). Nothing is abandoned here."""
+    try:
+        found = ao.offers(run.conn, run.base, tables, run.run_id)
+    except Exception:                                        # an extra on the result: a failure here never loses the result of the run
+        found = {}
+    for t in tables:
+        t["abandon"] = found.get(t["table_id"], [])
 
 
 def time_to_converge(steps, timings):
@@ -980,6 +992,8 @@ def table_summary(run, final):
         causes, classes = [], set()
         for a in ACTIONS:
             s = last.get(a)
+            if not s and a == "run_links" and not run.links.get(t):
+                continue                    # no link field is left to handle (the last one was abandoned, say), so an earlier links failure no longer stands
             if not s:                       # not visited in this run: its last outcome in the log still counts (a refused field stays listed)
                 old = run.ledger.last_row(run.env, run.ws, t, a)
                 if old and old["outcome_class"] in MEMORY_CLASSES:

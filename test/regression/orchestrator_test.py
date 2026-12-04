@@ -8,7 +8,7 @@ import json, os, re, shutil, sqlite3, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, os.path.join(ROOT, "test", "regression"))
-import orchfake as of, orchestrator as oc, tableload as tl, linkdirections as ld, loadstate as ls
+import abandonoffer as ao, fieldnames_store as fs, orchfake as of, orchestrator as oc, tableload as tl, linkdirections as ld, loadstate as ls
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
@@ -486,6 +486,89 @@ check("an older result without the split by field keeps the plain total", oc.wai
 uh = orp.report_html(dict(h1, tables=[dict(h1["tables"][0], state="again", **{"class": ucls, "causes": ucauses})]), "")
 check("in the report, a name with an Airtable ID is folded into a <details> and the codes are in code style",
       '<details class="ref"><summary>[Joinlist]</summary> (<span class="refid">%s</span>)</details>' % FJ in uh and '<code class="errcode">INVALID_DATA</code>' in uh)
+
+# ---- abandoning an empty field from the result (abandonoffer.py): offered only when empty, recorded with who, when and why, never automatic, and the table runs again
+def empty_base(name):
+    db, ex = setup(name)
+    c = sqlite3.connect(db); c.row_factory = sqlite3.Row
+    for tid, tname, fid, fname, typ, target in (("tBet", "Beta", "fBetEmpty", "Empty Bad", "singleLineText", None), ("tHub", "Hub", "fHubBad", "Hub Empty Link", "multipleRecordLinks", "tAlp")):
+        c.execute("insert into airtable_fields(base_id, table_id, table_name, field_id, field_name, data_type, linked_table_id, prefers_single_record_link, row_count, null_count, updated_at) "
+                  "values (?,?,?,?,?,?,?,0,2,2,'2026-01-01 10:00:00.000000')", (of.BASE, tid, tname, fid, fname, typ, target))
+    for tid in ("tAlp", "tBet", "tGam", "tHub"):
+        c.execute("insert into api_call_log(source_system, purpose, http_method, endpoint, base_id, table_id, success) values ('Airtable','profile_page','GET','/x',?,?,1)", (of.BASE, tid))
+    c.commit()
+    ld.sync(c, [r for r in c.execute("select * from airtable_fields")]); c.commit()
+    ld.decide(c, "T", "fHubBad", "many_to_one", None, "test"); c.commit(); c.close()
+    return db, ex
+
+
+def with_conn(db, fn_):
+    c = sqlite3.connect(db); c.row_factory = sqlite3.Row
+    try:
+        return fn_(c)
+    finally:
+        c.close()
+
+
+def plan_of(db, ex):
+    return with_conn(db, lambda c: oc.plan(c, of.BASE, "dev", "wsDev", ex))
+
+
+def prints(db, ex, table):
+    return with_conn(db, lambda c: [oc.fingerprint(c, of.BASE, table, a, "dev", "wsDev", ex, {"tAlp", "tBet", "tGam", "tHub"}, oc.link_fields_of(c, of.BASE, [table])[table], oc.Ledger(c))[0] for a in oc.ACTIONS])
+
+
+def refused(fn_):
+    try:
+        fn_()
+    except fs.StoreError as e:
+        return e.message
+    return None
+
+
+db, ex = empty_base("abandon")
+fk = of.Fake(); fk.refuse_names |= {"Empty Bad", "Hub Empty Link"}
+r = run(db, ex, fk)
+offered = {t["table_name"]: {o["field_id"]: o for o in t["abandon"]} for t in r["tables"]}
+check("the refused empty field is named on its table with its null count and offered", offered["Beta"]["fBetEmpty"]["can_abandon"] and (offered["Beta"]["fBetEmpty"]["rows"], offered["Beta"]["fBetEmpty"]["nulls"]) == (2, 2), offered)
+check("so is the empty link whose reference field was refused", offered["Hub"]["fHubBad"]["can_abandon"] and tclass(r)["Hub"] == "data", (offered, tclass(r)))
+check("a run abandons nothing by itself", q(db, "select count(*) from field_names where abandoned=1")[0][0] == 0)
+rid = r["run_id"]
+rh = orp.report_html(r, "")
+check("the report lists the empty fields a person can abandon, with the null count", "Empty fields a person can abandon" in rh and "(null count 2 of 2 rows)" in rh)
+base_row = {"field_id": "fX", "field_name": "X", "table_id": "tX", "table_name": "T", "data_type": "singleLineText", "profiled": 1, "row_count": 5, "null_count": 5}
+off = lambda grouped=(), decision=None, **kw: ao.offer(dict(base_row, **kw), set(grouped), decision, "run1")
+check("not offered: one value, a checkbox, not profiled, or in a consolidation group; each says why",
+      [(o["can_abandon"], o["why_not"]) for o in (off(null_count=4), off(data_type="checkbox"), off(profiled=0), off(grouped=["fX"]))]
+      == [(False, "has values"), (False, "checkbox: an unchecked box is stored as false, never empty"), (False, "not profiled yet"), (False, "in a consolidation group")])
+check("a recorded actor keeps the initials and fits the limit", ao.actor("Test Person", "TP") == "Test Person (TP)" and len(ao.actor("N" * 80, "I" * 10)) <= fs.ACTOR_MAX and ao.actor("N" * 80, "IJ").endswith("(IJ)"))
+ab = lambda fid, typed=None, extract=ex: with_conn(db, lambda c: ao.abandon(c, of.BASE, extract, rid, fid, "Test Person", "TP", typed))
+check("a field with values is refused by the server too", "has values" in (refused(lambda: ab("fBetName")) or ""), refused(lambda: ab("fBetName")))
+other = os.path.join(tmp, "abandon_other"); shutil.copytree(ex, other)
+path = os.path.join(other, of.BASE, "tBet.json")
+doc = json.load(open(path)); doc["records"][0]["fields"]["fBetEmpty"] = of.SECRET; json.dump(doc, open(path, "w"))
+msg = refused(lambda: ab("fBetEmpty", extract=other)) or ""
+check("refused when the saved record file holds a value the profile does not know of, with a count and never the value", "in 1 record(s)" in msg and of.SECRET not in msg, msg)
+check("a blank typed reason, one too long and one with control characters are refused", all(refused(lambda t=t: ab("fBetEmpty", t)) for t in ("   ", "x" * (offered["Beta"]["fBetEmpty"]["reason_room"] + 1), "a\x07b")))
+check("and none of those refusals recorded anything", q(db, "select count(*) from field_names where abandoned=1")[0][0] == 0 and q(db, "select count(*) from name_events where event_type='abandon'")[0][0] == 0)
+check("before the decision the next Go would skip the failed step", [s["run"] for s in plan_of(db, ex)["steps"] if s["table_id"] == "tBet"] == [False])
+before = {t: prints(db, ex, t) for t in ("tAlp", "tBet", "tGam")}
+ab("fBetEmpty")
+row = q(db, "select abandoned, abandoned_by, abandoned_at, abandoned_reason from field_names where airtable_field_id='fBetEmpty'")[0]
+facts = "Empty in the profile (null count 2 of 2 rows). Abandoned from Run everything run %s." % rid
+check("one call records who, when and why: the null count and the run", row[0] == 1 and row[1] == "Test Person (TP)" and row[2] and row[3] == facts, row)
+check("and the history has the event", q(db, "select count(*) from name_events where event_type='abandon'")[0][0] == 1)
+check("a second abandon is refused and keeps the first decision", "already abandoned" in (refused(lambda: ab("fBetEmpty", "again")) or ""))
+ab("fHubBad", "nobody uses it" + " " * 3)
+check("a typed reason is stored after the facts", q(db, "select abandoned_reason from field_names where airtable_field_id='fHubBad'")[0][0] == facts + " Reason given: nobody uses it")
+after = {t: prints(db, ex, t) for t in ("tAlp", "tBet", "tGam")}
+check("the abandon changes the fingerprint of its own table only", before["tBet"] != after["tBet"] and before["tAlp"] == after["tAlp"] and before["tGam"] == after["tGam"], (before, after))
+pb = [s for s in plan_of(db, ex)["steps"] if s["table_id"] == "tBet" and s["action"] == "run_table"]
+check("Plan: the skipped table runs on the next Go, and says the abandon decisions changed", pb and pb[0]["run"] and any("abandon decisions" in c for c in pb[0]["changed"]), pb)
+r2 = run(db, ex, fk)
+check("the next Go runs it and finishes it", [s["outcome_class"] for s in step(r2, "Beta", "run_table")] == ["done"] and tclass(r2)["Beta"] == "done", (step(r2, "Beta", "run_table"), tclass(r2)))
+check("a table whose only link was abandoned is not held back by the old links failure", step(r2, "Hub", "run_links") == [] and tclass(r2)["Hub"] == "done" and r2["status"] == "converged", (r2["status"], r2["tables"]))
+check("no record value reached the decisions", of.SECRET not in json.dumps(q(db, "select * from field_names")) + json.dumps(q(db, "select * from name_events")))
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("ALL PASS" if ok else "FAILURES")

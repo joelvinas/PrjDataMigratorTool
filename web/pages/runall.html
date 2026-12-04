@@ -119,8 +119,10 @@
   <h3>Tables not done (most links waiting first)</h3>
   <p class="hint">Refused records: records Planning did not take in the table's latest load. Links waiting on it: links in other tables that point to a record of this table that is not in Planning yet.</p>
   <div id="uncountedMsg" class="msg"></div>
+  <p class="hint">Fields named in the causes: one that is empty in every record (its null count equals the row count) can be abandoned here, with your name and initials. <strong>Abandon</strong> records the null count as the reason; <strong>Abandon with reason...</strong> adds your own words. Abandoning applies to the field everywhere (every stage, and the load plan), deletes nothing, and the field's table is run again on the next Go. Nothing is abandoned unless you press a button.</p>
+  <div id="abandonMsg" class="msg" aria-live="polite"></div>
   <div class="tablewin" id="notDoneWin"><table id="notDoneGrid" class="grid compact">
-    <thead><tr><th>Class</th><th>Table</th><th class="num">Refused records</th><th class="num">Links waiting on it</th><th>Causes</th><th>What unblocks it</th><th>Try again</th></tr></thead><tbody></tbody>
+    <thead><tr><th>Class</th><th>Table</th><th class="num">Refused records</th><th class="num">Links waiting on it</th><th>Causes</th><th>What unblocks it</th><th>Fields named</th><th>Try again</th></tr></thead><tbody></tbody>
   </table></div>
   <h3>Skipped steps</h3>
   <div class="tablewin" id="skipWin"><table id="skipGrid" class="grid compact">
