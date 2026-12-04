@@ -10,7 +10,8 @@ const stageLabel = () => stageLabelOf(em.setup, stageNow());
 const q = () => "base_id=" + encodeURIComponent(baseNow()) + "&stage=" + encodeURIComponent(stageNow());
 
 const td = (text, cls, sort) => el("td", { class: cls || null, text: text === null || text === undefined ? "" : String(text), "data-sort": sort === undefined ? null : String(sort) });
-const OUT_ROW = { clean: "out-ok", "pre-converted": "out-hold", failed: "out-fail" };
+const OUT_ROW = { clean: "out-ok", "pre-converted": "out-ok", failed: "out-fail" };   // PRE- text is in Planning with its values: a success, polished by hand later
+const OUT_NAME = { "pre-converted": "pre-converted (polish by hand)" };
 
 function applyGo() {
   const busy = !!(em.job && em.job.status === "running");
@@ -80,8 +81,8 @@ async function loadFormulas() {
   const c = d.counts;
   card.hidden = c.total === 0;
   if (!c.total) return;
-  setMsg("formulaMsg", fmt(c.total) + " calculated field(s): " + fmt(c.ready) + " can be built now, " + fmt(c.held_back || 0) + " held back (they read a link), " + fmt(c.out_of_scope || 0) + " out of scope by proxy (they rely on a table set out of scope), " + fmt(c.waiting) + " wait for another table, " + fmt(c.blocked) + " cannot be built as formulas, "
-    + fmt(c.created) + " already built, " + fmt(c.stored_as_text) + " already stored as text.", c.waiting || c.blocked || c.held_back || c.out_of_scope ? "warn" : "ok");
+  setMsg("formulaMsg", fmt(c.total) + " calculated field(s): " + fmt(c.ready) + " can be built now, " + fmt(c.held_back || 0) + " held back (they read a link), " + fmt(c.out_of_scope || 0) + " out of scope by proxy (they rely on a table set out of scope), " + fmt(c.waiting) + " wait for another table, " + fmt(c.blocked) + " cannot be built as formulas (loaded as PRE- text, to polish by hand), "
+    + fmt(c.created) + " already built, " + fmt(c.stored_as_text) + " already stored as text.", c.waiting || c.held_back || c.out_of_scope ? "warn" : "ok");
   const adv = $("formulaAdvice");
   clear(adv);
   (d.advice || []).forEach((t) => adv.appendChild(el("div", { class: "hint" }, richText(t))));
@@ -152,10 +153,11 @@ function renderResult(j) {
   const head = j.status === "cancelled" ? "Stopped before it finished. " : "";
   const rt = r.record_type;
   setMsg("resultMsg", rt.outcome === "failed" ? "The record type could not be created, so nothing else was tried: " + rt.error
-    : head + "Table " + refText(r.table_name, r.table_id) + " went into Workspace " + r.workspace_id + " (record type " + rt.outcome + ").", rt.outcome === "failed" || c.failed || c.records_failed ? "warn" : "ok");
+    : head + "Table " + refText(r.table_name, r.table_id) + " went into Workspace " + r.workspace_id + " (record type " + rt.outcome + ")."
+      + (c["pre-converted"] ? " " + fmt(c["pre-converted"]) + " field(s) are in as PRE- text: a success for this stage, with no other run needed. Polish them by hand before UAT / production." : ""), rt.outcome === "failed" || c.failed || c.records_failed ? "warn" : "ok");
   const body = $("countGrid").querySelector("tbody");
   clear(body);
-  [["Fields pushed clean", c.clean], ["Fields converted to PRE- text", c["pre-converted"]], ["Fields skipped", c.skipped], ["Calculated fields built as real formulas", c.formulas_built], ["Calculated fields held back (run another table first)", c.formulas_held_back], ["Fields failed (both attempts refused)", c.failed],
+  [["Fields pushed clean", c.clean], ["Fields converted to PRE- text (success; polish by hand)", c["pre-converted"]], ["Fields skipped", c.skipped], ["Calculated fields built as real formulas", c.formulas_built], ["Calculated fields held back (run another table first)", c.formulas_held_back], ["Fields failed (both attempts refused)", c.failed],
    ["Records loaded", c.records_loaded], ["Records already loaded by an earlier run", c.records_already_loaded], ["Records failed", c.records_failed],
    ["Values that could not be sent as the field's type", c.values_not_converted]].forEach((p) => body.appendChild(el("tr", null, [td(p[0]), td(fmt(p[1]), "num")])));
   const f = r.files, p = $("files");
@@ -180,7 +182,7 @@ function renderResult(j) {
   rows.forEach((x) => {
     const err = x.attempt1 === "refused" ? x.attempted_type + ": " + (x.attempt1_error || x.attempt1_error_code) : "";
     const err2 = x.attempt2 === "refused" ? x.attempt2_type + ": " + (x.attempt2_error || x.attempt2_error_code) : "";
-    tb.appendChild(el("tr", { class: OUT_ROW[x.outcome] || null }, [td(x.field_name + " (" + x.field_id + ")"), td(x.airtable_type), td(x.sent_name), td(x.attempted_type), td(x.outcome), td(x.final_name), td(x.final_type),
+    tb.appendChild(el("tr", { class: OUT_ROW[x.outcome] || null }, [td(x.field_name + " (" + x.field_id + ")"), td(x.airtable_type), td(x.sent_name), td(x.attempted_type), td(OUT_NAME[x.outcome] || x.outcome), td(x.final_name), td(x.final_type),
       richTd([x.reason, err, err2].filter(Boolean).join("; ")), td(x.max_length === null ? "" : x.max_length, "num", x.max_length === null ? -1 : x.max_length)]));
   });
   $("fieldWin").hidden = rows.length === 0;

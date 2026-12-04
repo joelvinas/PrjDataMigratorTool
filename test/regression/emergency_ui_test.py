@@ -63,7 +63,7 @@ try:
         pg.click("#btnGo")
         pg.wait_for_function("!document.getElementById('resultCard').hidden && document.getElementById('countGrid').textContent.includes('Records loaded')", timeout=30000)
         rows = {r[0]: r[1] for r in pg.eval_on_selector_all("#countGrid tbody tr", "trs => trs.map(t => [t.cells[0].textContent, t.cells[1].textContent])")}
-        check("the result shows the counts: clean, PRE- text, skipped, records loaded and failed", rows.get("Fields pushed clean") == "1" and rows.get("Fields converted to PRE- text") == "0" and rows.get("Fields skipped") == "0"
+        check("the result shows the counts: clean, PRE- text, skipped, records loaded and failed", rows.get("Fields pushed clean") == "1" and rows.get("Fields converted to PRE- text (success; polish by hand)") == "0" and rows.get("Fields skipped") == "0"
               and rows.get("Records loaded") == "2" and rows.get("Records failed") == "0", rows)
         links = pg.eval_on_selector_all("#files a", "as => as.map(a => a.getAttribute('href'))")
         check("links to the field report, the API log report and the CSV are shown", len(links) == 3 and all(l.startswith("/api/emergency/report?file=") for l in links) and any("_fields.mhtml" in l for l in links) and any("_apilog.mhtml" in l for l in links), links)
