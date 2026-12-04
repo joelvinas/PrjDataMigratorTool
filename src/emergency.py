@@ -378,19 +378,17 @@ def formula_decision(f, cat, rows, deferred, present, built):
 
 
 PK_NAME = "AirtableRecordId"
-CONFLICT = "CONFLICT-"                              # an Airtable field whose name is taken by a field Planning will not let the tool delete or rename is created with this prefix
-RENAMED_PREFIX = "Unused default - "                  # a default field Planning will not delete is renamed with this, so its name cannot clash with an Airtable field
+CONFLICT = "CONFLICT-"                              # an Airtable field whose name is taken by a field already in the record type is created with this prefix
 DEFAULT_FIELDS = frozenset({"name", "description", "start date", "end date", "status"})      # what a new Planning record type comes with (owner, 19 November 2026)
 
 
-def prepare_record_type(conn, state, env, tr, rt_item, rt_id, base_id, table_id, reused, result, notes):
-    """The preparatory step of a Git-R-Done run. Planning's default fields (Name, Description, Start Date, End Date, Status) clash with Airtable field names, and the owner
-    confirmed in the Planning UI that they can be deleted once another field is the primary field. So: (1) create AirtableRecordId (text), recorded in the ID map under
-    P-K-<table> so a rerun never makes a second one; (2) make it the primary field, checked by reading the record type back; (3) delete the other fields.
-    A NEW record type loses every field except the ones this tool created; a REUSED one loses only a leftover default field by name, because a person may have added fields
-    to it. A failed delete is a note, not the end of the run; steps 1 and 2 failing end it (returns False), with nothing deleted. Returns (ok, primary field ID).
-    result["prepare"] = {field_id, created, primary, deleted: [{id, name, type}], failed: [{id, name, type, reason}], kept: [...]}."""
-    prep = result["prepare"] = {"field_id": None, "created": None, "primary": False, "deleted": [], "renamed": [], "failed": [], "kept": [], "protected": [], "taken": [], "error": ""}
+def prepare_record_type(conn, state, env, tr, rt_item, rt_id, base_id, table_id, result, notes):
+    """The preparatory step of a Git-R-Done run: (1) create AirtableRecordId (text), recorded in the ID map under P-K-<table> so a rerun never makes a second one;
+    (2) make it the primary field, checked by reading the record type back; (3) list the fields, so an Airtable field whose name is already taken is created with the
+    CONFLICT- prefix. NOTHING IS DELETED OR RENAMED: Planning protects its default fields (Name, Description, Start Date, End Date, Status) from the API, so removing or
+    renaming them is a person's step in Planning (owner, 3 December 2026). Any of these steps failing ends the run (returns False). Returns (ok, primary field ID).
+    result["prepare"] = {field_id, created, primary, kept: [{id, name, type}], defaults: [{id, name, type}], taken: [names], error}."""
+    prep = result["prepare"] = {"field_id": None, "created": None, "primary": False, "kept": [], "defaults": [], "taken": [], "error": ""}
     item = _item("P-K-" + table_id, "field", PK_NAME, rt_item["temp_id"], table_id, None, "text")
     ok, pk_id, err, how = _try(state, env, tr, item)
     if not ok:
@@ -406,47 +404,17 @@ def prepare_record_type(conn, state, env, tr, rt_item, rt_id, base_id, table_id,
     try:
         fields = tr.list_fields(rt_id)
     except Exception as e:
-        prep["error"] = "The fields of the record type could not be listed, so the default fields were not deleted: %s" % lr.scrub(e)
+        prep["error"] = "The fields of the record type could not be listed, so names already taken are unknown: %s" % lr.scrub(e)
         return False, pk_id
     mine = {r[0] for r in conn.execute("SELECT workfront_id FROM load_id_map WHERE system='planning' AND kind='field' AND status='created' AND environment=? AND workspace_key=? AND base_id=? AND table_id=? "
                                        "AND workfront_id IS NOT NULL", (env.name, state.workspace_id or "", base_id, table_id))} | {pk_id}
-    delete_refused = protected = False
-    for f in sorted(fields, key=lambda x: (x["name"].lower(), x["id"])):
-        if f["id"] in mine or (reused and f["name"].strip().lower() not in DEFAULT_FIELDS):
-            prep["kept"].append(f)
-            continue
-        if protected:                                 # the first delete AND the first rename were refused: Planning protects these fields, so they are left alone
-            prep["protected"].append(f)
-            continue
-        if not delete_refused:
-            out = tr.delete_field(f["id"])
-            if out["deleted"]:
-                prep["deleted"].append(f)
-                continue
-            delete_refused = True                     # Planning refuses deletes (a 403 FORBIDDEN in the first real run): the rest are renamed without asking again
-            prep["delete_refused"] = ("HTTP %s: " % out["status"] if out.get("status") else "") + str(out["reason"])[:200]
-            perms = tr.field_permissions(f["id"])
-            prep["permissions"] = perms
-            if perms:
-                prep["delete_refused"] += " (this token on the field %s: %s)" % (nr.ref(f["name"]), ", ".join("%s=%s" % (k, str(v).lower()) for k, v in sorted(perms.items())))
-        new_name = RENAMED_PREFIX + f["name"]
-        out = tr.rename_field(f["id"], new_name)
-        if out["renamed"]:
-            prep["renamed"].append(dict(f, new_name=new_name))
-        elif not prep["renamed"]:                     # nothing was ever renamed and the rename is refused too (403 in the first real run): stop trying
-            protected = True
-            prep["rename_refused"] = ("HTTP %s: " % out["status"] if out.get("status") else "") + str(out["reason"])[:200]
-            prep["protected"].append(f)
-        else:
-            prep["failed"].append(dict(f, reason=("HTTP %s: " % out["status"] if out.get("status") else "") + str(out["reason"])[:200]))
-    prep["taken"] = sorted({x["name"] for x in prep["protected"] + prep["failed"] + prep["kept"] if x["id"] not in mine and x["name"]}, key=str.lower)
-    if prep["renamed"]:
-        notes.append("Planning would not delete %d default field(s), so they were renamed with the prefix \"%s\" instead (%s). Workfront's answer to the delete: %s" % (len(prep["renamed"]), RENAMED_PREFIX.strip(), nr.refs((n, None) for n in sorted(x["name"] for x in prep["renamed"])), prep.get("delete_refused") or "none"))
-    if prep["protected"]:
-        notes.append("Planning will neither delete nor rename its default fields through the API (%s). Delete: %s Rename: %s. They were left in place; an Airtable field with the same name is created with the prefix %s." % (
-            nr.refs((n, None) for n in sorted(x["name"] for x in prep["protected"])), prep.get("delete_refused") or "none", prep.get("rename_refused") or "none", CONFLICT))
-    if prep["failed"]:
-        notes.append("%d default field(s) could be neither deleted nor renamed (%s). An Airtable field with the same name is created with the prefix %s." % (len(prep["failed"]), nr.refs((n, None) for n in sorted(x["name"] for x in prep["failed"])), CONFLICT))
+    prep["kept"] = sorted(fields, key=lambda x: (x["name"].lower(), x["id"]))
+    others = [f for f in prep["kept"] if f["id"] not in mine and f["name"]]
+    prep["defaults"] = [f for f in others if f["name"].strip().lower() in DEFAULT_FIELDS]
+    prep["taken"] = sorted({f["name"] for f in others}, key=str.lower)
+    if prep["defaults"]:
+        notes.append("Planning's default fields are never deleted or renamed by this tool; remove or rename them by hand in Planning (%s). An Airtable field with the same name is created with the prefix %s." % (
+            nr.refs((n, None) for n in sorted(f["name"] for f in prep["defaults"])), CONFLICT))
     return True, pk_id
 
 
@@ -497,13 +465,13 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
         return _finish(conn, result, calls)
     rtr["planning_id"] = rt_id
 
-    # ---- 1b. the preparatory step: AirtableRecordId becomes the primary field, then Planning's default fields are deleted, BEFORE any Airtable field is added
+    # ---- 1b. the preparatory step: AirtableRecordId becomes the primary field and the names already taken are read, BEFORE any Airtable field is added
     calls.phase, calls.field_id = "prepare", None
-    progress({"phase": "prepare", "message": "Preparing the record type: AirtableRecordId as the primary field, then removing the default fields"})
-    prep_ok, pk_id = prepare_record_type(conn, state, env, tr, rt_item, rt_id, base_id, table_id, reused_before, result, notes)
+    progress({"phase": "prepare", "message": "Preparing the record type: AirtableRecordId as the primary field, then reading the names already taken"})
+    prep_ok, pk_id = prepare_record_type(conn, state, env, tr, rt_item, rt_id, base_id, table_id, result, notes)
     if not prep_ok:
         result["finished_at"] = utc_now()
-        notes.append("The preparatory step did not finish, so no Airtable field was added (the default fields could clash with them). Fix the cause and run again: nothing is created twice.")
+        notes.append("The preparatory step did not finish, so no Airtable field was added (their names could clash with fields already there). Fix the cause and run again: nothing is created twice.")
         return _finish(conn, result, calls)
 
     # ---- what already exists in the record type (only when it was reused: a new one is empty)
@@ -569,7 +537,7 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
         send_name = CONFLICT + sent if sent.lower() in taken else sent
         row["sent_name"] = send_name
         if send_name != sent:
-            row["note"] = "the name is taken by a field Planning keeps in the record type, so the field is created as %s" % nr.ref(send_name)
+            row["note"] = "the name is taken by a field already in the record type, so the field is created as %s" % nr.ref(send_name)
 
         # two-part check: the real type was refused AND there is nothing to store (every value empty) -> plain text, so it does not use up a long-text slot.
         # "Empty" is known from the scan of the records, or, when no records could be read, from the Stage 1 profile (null count equals row count).

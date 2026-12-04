@@ -271,7 +271,7 @@ check("the events of a run: started, rounds and phases in order, then ended", ev
 check("every step row names its stage, Workspace, round, phase and fingerprint parts", all(r[0] == "dev" and r[1] == "wsDev" and r[2] >= 1 and r[3] in ("A", "B") and json.loads(r[4]) for r in
       q(hard_db, "select environment, workspace_key, round, phase, fingerprint_parts_json from orchestrator_steps")))
 dels = hfk.deletes() + conv_fk.deletes()
-check("no delete of a record or a record type, only Planning's default fields of a record type the step had just created", dels and all("/v2/fields/DEF" in d[1] for d in dels), {d[1] for d in dels if "/v2/fields/DEF" not in d[1]})
+check("nothing at all is deleted: no record, no record type and no field", not dels, {d[1] for d in dels})
 
 # ---- 6b. the report: sections, tables not done by class (needs decision first), keyboard-focusable windows, no value or token
 import orchestrator_report as orp

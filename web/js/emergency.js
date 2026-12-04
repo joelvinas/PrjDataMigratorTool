@@ -170,8 +170,8 @@ function renderResult(j) {
   const notes = $("notes");
   clear(notes);
   const pr = r.prepare;
-  if (pr) notes.appendChild(el("div", { class: "hint", text: "Preparatory step: AirtableRecordId " + (pr.primary ? "is the primary field" : "is NOT the primary field") + "; " + pr.deleted.length + " default field(s) deleted, " + (pr.renamed || []).length + " renamed, " + (pr.protected || []).length + " protected (left in place)"
-    + (pr.deleted.length ? " (" + pr.deleted.map((x) => x.name).sort().join(", ") + ")" : "") + (pr.error ? ". " + pr.error : "") + "." }));
+  if (pr) notes.appendChild(el("div", { class: "hint", text: "Preparatory step: AirtableRecordId " + (pr.primary ? "is the primary field" : "is NOT the primary field") + "; " + pr.defaults.length + " Planning default field(s) to remove or rename by hand"
+    + (pr.defaults.length ? " (" + pr.defaults.map((x) => x.name).sort().join(", ") + ")" : "") + (pr.error ? ". " + pr.error : "") + "." }));
   (r.notes || []).forEach((n) => notes.appendChild(el("div", { class: "banner warn" }, richText(n))));
   if (r.db_note) notes.appendChild(el("div", { class: "hint", text: r.db_note }));
   const rows = r.fields.slice().sort((a, b) => a.field_name.toLowerCase().localeCompare(b.field_name.toLowerCase()) || (a.field_id < b.field_id ? -1 : 1));
