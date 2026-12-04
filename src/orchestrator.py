@@ -954,7 +954,7 @@ class Run(object):
                 "resumed_from": self.resume_of, "actor_name": self.actor[0], "actor_initials": self.actor[1], "persistent": self.ledger.persistent,
                 "memory_note": None if self.ledger.persistent else Ledger.note_memory, "steps": self.steps, "timings": self.timings,
                 "time_to_converge": time_to_converge(self.steps, self.timings),
-                "tables": tables, "held_back": held_back(self.conn, self.base, self.order, self.names), "out_of_scope": self.out_rows,
+                "tables": tables, "waits": self.waits, "held_back": held_back(self.conn, self.base, self.order, self.names), "out_of_scope": self.out_rows,
                 "unchanged": [{"table_id": t, "table_name": self.names.get(t, t), "action": a, "run_id": r} for (t, a), r in sorted(self.done_before.items())],
                 "uncounted_links": [{"table_id": t, "table_name": self.names.get(t, t)} for t in self.uncounted],
                 "known_good": known_good(self.ledger, self.env, self.ws, self.names), "files": self.files}
@@ -1052,13 +1052,16 @@ def records_fix_key(run, table_id):
 
 
 def number_the_blocking(run, tables):
-    """Add to each table of table_summary: refused (records), links_waiting_on (links in other tables waiting on its records), fix (the sentence naming the table to fix first),
-    fix_table_id and fix_link. Returns the tables whose links could not be counted (no readable saved file)."""
+    """Add to each table of table_summary: refused (records), links_waiting_on (links in other tables waiting on its records), records_needed (the different records of it they wait
+    for), fix (the sentence naming the table to fix first), fix_table_id, fix_link, and for the repair diagram own_key and unblock_key (fix keys: the table's own, and the one that
+    gets the waited-for records in). Keeps the links waiting per pair of tables in run.waits. Returns the tables whose links could not be counted (no readable saved file)."""
+    needed = {}
     try:
-        waits, unread = bk.waiting_links(run.conn, run.base, run.env, run.ws, run.links, run.extract)
+        waits, unread = bk.waiting_links(run.conn, run.base, run.env, run.ws, run.links, run.extract, needed=needed)
         refused = {t["table_id"]: refused_records(run, t["table_id"]) for t in tables}
     except Exception:                                        # the numbers are an extra: a failure here never loses the result of the run
-        waits, unread, refused = {}, sorted(t for t in run.links if run.links[t]), {}
+        waits, unread, refused, needed = {}, sorted(t for t in run.links if run.links[t]), {}, {}
+    run.waits = [{"table_id": s, "target_table_id": t, "links": n} for s in sorted(waits) for t, n in sorted(waits[s].items())]
     on = bk.by_target(waits)
     by_id = {t["table_id"]: t for t in tables}
     name_of = lambda t: run.names.get(t, t)
@@ -1068,7 +1071,9 @@ def number_the_blocking(run, tables):
     stops = loaded | {t["table_id"] for t in tables if refused.get(t["table_id"]) or t["fix_key"] != "waiting"}
     for t in tables:
         tid, own = t["table_id"], t.pop("fix_key")
-        t.update(refused=refused.get(tid, 0), links_waiting_on=on.get(tid, 0), fix=None, fix_link=None, fix_table_id=None)
+        t.update(refused=refused.get(tid, 0), links_waiting_on=on.get(tid, 0), records_needed=needed.get(tid, 0), fix=None, fix_link=None, fix_table_id=None, own_key=own, unblock_key=None)
+        if t["links_waiting_on"]:
+            t["unblock_key"] = "extract" if tid in loaded else records_fix_key(run, tid)
         if tid in done:
             continue
         path = bk.chain(tid, waits, stops, name_of) if own == "waiting" and not t["refused"] else []
@@ -1094,6 +1099,7 @@ def number_the_blocking(run, tables):
                 text += " Then, in the same table: %s" % FIX[own]
             if t["links_waiting_on"] and tid in loaded:
                 text += " Links of other tables wait on records that are %s" % NOT_AMONG
+            t["own_key"] = key if own == "waiting" else own
         t.update(fix=text, fix_table_id=first, fix_link=fix_link(key, first))
     return unread
 
