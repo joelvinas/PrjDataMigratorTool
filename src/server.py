@@ -63,6 +63,7 @@ import emergency
 import emergency_links
 import emergency_report
 import recorddiagnose
+import serverresponses
 import prunestale
 import prunestale_report
 import recalcflag
@@ -6219,6 +6220,7 @@ class EmergencyJob:
         self.base, self.table_id, self.ws, self.db_path, self.kind, self.send = base, table_id, ws, db_path, kind, send
         self.stage, self.production_phrase = stage, production_phrase          # the phrase is the typed confirmation, not a secret
         self.status, self.error, self.result, self.progress, self.files = "running", None, None, {}, None
+        self.responses, self.responses_problem = None, None          # the server responses report of this job, written as it ends (serverresponses.py)
         self.started_at, self.finished_at = utc_now(), None
         self.cancel = threading.Event()
 
@@ -6270,9 +6272,13 @@ def _run_links_job(job, ctx, tr, secrets):
 
 def _run_emergency_job(job):
     secrets = _lt_secrets()
+    capture, about = None, {"key": None, "names": {}, "record": None}
     try:
         ctx = _em_context(job.send, job.stage, job.production_phrase, delete=job.kind == "flush")
         tr = tableload.transport(ctx)
+        if job.kind in ("run", "diagnose") and ctx.stage in serverresponses.ALLOWED_STAGES:
+            capture = serverresponses.Capture(utc_now)          # failed replies, word for word, in memory until this job ends
+            tr.http.capture = capture
         if job.kind == "links":
             _run_links_job(job, ctx, tr, secrets)
             return
@@ -6280,7 +6286,7 @@ def _run_emergency_job(job):
             _run_prune_job(job, ctx, tr, secrets)
             return
         if job.kind == "diagnose":
-            _run_diagnose_job(job, ctx, tr, secrets)
+            _run_diagnose_job(job, ctx, tr, secrets, about)
             return
         if job.kind == "flush":
             with db(job.db_path) as conn:
@@ -6302,6 +6308,10 @@ def _run_emergency_job(job):
             if keep:
                 DIAG[(job.base, job.table_id, ctx.stage, ctx.ws)] = keep
             res["workspace_name"], res["base_name"] = ws_name, base_name
+            about.update(key=(res.get("prepare") or {}).get("field_id"),
+                         names={f["planning_field_id"]: f.get("final_name") or f.get("field_name") for f in res["fields"] if f.get("planning_field_id")})
+            if about["key"]:
+                about["names"][about["key"]] = emergency.PK_NAME
             airtable_rows = []
             if res.get("reread"):
                 airtable_rows = [dict(r) for r in conn.execute("SELECT * FROM api_call_log WHERE purpose='emergency_reread' AND base_id=? AND table_id=? AND timestamp>=? ORDER BY call_id",
@@ -6321,7 +6331,31 @@ def _run_emergency_job(job):
         job.status, job.error = "failed", "Unexpected error: " + loadconfig.redact(loadrun.scrub(e), secrets)
         print(loadconfig.redact(scrub(traceback.format_exc()), secrets), file=sys.stderr)
     finally:
-        job.finished_at = utc_now()
+        try:
+            if capture is not None:
+                _em_write_responses(job, capture, about, secrets)
+        finally:
+            job.finished_at = utc_now()
+
+
+def _em_write_responses(job, capture, about, secrets):
+    """The server responses report of one job, written once as the job ends (also after a failure or a cancel) and never again: the replies are only in memory. The status
+    answer says "running" until finished_at is set, so the page never sees a finished job before its report is there."""
+    head = {"title": "Git-R-Done failed record diagnosis" if job.kind == "diagnose" else "Git-R-Done", "base_id": job.base, "table_id": job.table_id,
+            "table_name": job.table_id, "stage": job.stage, "workspace_id": job.ws, "started_at": job.started_at}
+    try:
+        with db(job.db_path) as conn:
+            row = conn.execute("SELECT table_name FROM airtable_tables WHERE base_id=? AND table_id=?", (job.base, job.table_id)).fetchone()
+        head["table_name"] = row[0] if row else job.table_id
+        name = serverresponses.write(capture, emergency_out_dir(), head, about["key"], about["names"], about["record"], to_mhtml, REPORT_CSS, emergency_report.EXTRA_CSS,
+                                     lambda t: scrub(loadconfig.redact(t, secrets)))
+    except Exception as e:                      # the job's own outcome stands; say that this report is missing
+        job.responses_problem = "The server responses report could not be written (%s)." % type(e).__name__
+        name = None
+    if name:
+        job.responses = name
+    if job.error and job.responses:
+        job.error += " What the server answered is in out/emergency/%s." % job.responses
 
 
 def api_emergency_start(body):
@@ -6416,7 +6450,8 @@ def api_emergency_status(_q=None):
     job = EMJOB["current"]
     if not job:
         return {"job": None}
-    return _lt_out({"job": {"id": job.id, "kind": job.kind, "dry_run": not job.send, "base_id": job.base, "table_id": job.table_id, "stage": job.stage, "workspace_id": job.ws, "status": job.status, "error": job.error, "started_at": job.started_at,
+    return _lt_out({"job": {"id": job.id, "kind": job.kind, "dry_run": not job.send, "base_id": job.base, "table_id": job.table_id, "stage": job.stage, "workspace_id": job.ws, "status": job.status if job.finished_at else "running", "error": job.error,
+                            "responses_file": job.responses, "responses_problem": job.responses_problem, "started_at": job.started_at,
                             "finished_at": job.finished_at, "progress": job.progress, "result": job.result}})
 
 
@@ -6547,8 +6582,10 @@ def api_emergency_diagnose(body):
     return {"started": True, "job_id": job.id}
 
 
-def _run_diagnose_job(job, ctx, tr, secrets):
+def _run_diagnose_job(job, ctx, tr, secrets, about):
     d = job.diagnose
+    about.update(key=next((f["planning_id"] for f in d["kept"]["fields"] if f.get("record_id")), None), record=d["entry"]["record_id"],
+                 names={f["planning_id"]: (emergency.PK_NAME if f.get("record_id") else d["kept"]["names"].get(f["field_id"], {}).get("name") or f["field_id"]) for f in d["kept"]["fields"]})
     calls = emergency.CallLog()
     calls.phase = "diagnose"
     tr.http.recorder, tr.http.record_text = calls, False

@@ -732,7 +732,13 @@ When a Go leaves records unloaded, the page shows **Failed records: find out why
 - **Send this record alone** sends it by itself, with all its fields. If it loads, it is marked as loaded.
 - **Add this record one field at a time** creates it with only `AirtableRecordId`, then sets each field in turn, in field name order, and carries on after a refusal. Each field is listed as set, refused (with the HTTP status and error code), empty in the source, or not sent (the value cannot be converted). The record **stays in Planning**, marked as loaded, with refused fields empty. Nothing is deleted: use **Flush records** or **Reset table** to start the table over.
 
-Each run writes `Git-R-Done-diagnose_..._.mhtml` to `out/emergency`. It holds field names, IDs, outcomes and error codes, never a record value or Planning's message text. The list of failed records lasts until the server restarts; run Go again to rebuild it. A record that may already exist in Planning is listed but cannot be picked. **Not yet tried against a real Planning:** setting ordinary fields by update, and whether an update is checked the way a create is.
+Each run writes `Git-R-Done-diagnose_..._.mhtml` to `out/emergency`. It holds field names, IDs, outcomes and error codes, never a record value or Planning's message text (that is in the server responses report below). The list of failed records lasts until the server restarts; run Go again to rebuild it. A record that may already exist in Planning is listed but cannot be picked. **Not yet tried against a real Planning:** setting ordinary fields by update, and whether an update is checked the way a create is.
+
+### Server responses report
+
+When Planning refuses anything during a **Go** or one of these two buttons, the page also links a **server responses report** (`Git-R-Done-responses_..._.mhtml` in `out/emergency`; open it in Edge or Chrome). It shows each failed or partly failed reply **word for word**, names the Airtable record IDs and fields each one was about, and lists the Planning field IDs with their names.
+
+**Treat it as sensitive:** Planning can repeat record values in its error text. The text is held in memory only while the job runs, written to that one file and dropped. It is not stored in the database or a log, so the report cannot be made again: keep the file while you need it and delete it afterwards. Secrets are removed. Dev and uat only; the links pass, Run everything and the other pages do not write it.
 
 ## Prune stale fields (on Git-R-Done)
 

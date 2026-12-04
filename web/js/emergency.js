@@ -68,6 +68,7 @@ function renderDiag(j) {
   const p = $("diagFiles");
   p.appendChild(document.createTextNode("Report (also saved in the out/emergency folder): "));
   p.appendChild(fileLink(r.files.report, "diagnosis report (.mhtml)"));
+  addResponses(p, j);
   const tb = $("diagFieldGrid").querySelector("tbody");
   clear(tb);
   r.fields.forEach((x) => tb.appendChild(el("tr", { class: x.outcome === "set" ? "out-ok" : x.outcome === "refused" ? "out-fail" : x.outcome === "empty" ? null : "out-hold" },
@@ -207,6 +208,12 @@ function renderLinksResult(j) {
 
 function fileLink(name, label) { return el("a", { href: "/api/emergency/report?file=" + encodeURIComponent(name), text: label }); }
 
+/* The server responses report of a Go or a diagnosis: Planning's own words, which can repeat record values. It is written once, as the job ends. */
+function addResponses(p, j) {
+  if (j.responses_file) p.appendChild(el("span", { class: "responses" }, [document.createTextNode((p.childNodes.length ? " | " : "") + "What the server answered, word for word (sensitive: it can contain record values): "), fileLink(j.responses_file, "server responses report (.mhtml)")]));
+  else if (j.responses_problem) p.appendChild(el("span", { class: "responses", text: " " + j.responses_problem }));
+}
+
 function renderResult(j) {
   const r = j.result;
   $("resultCard").hidden = false;
@@ -231,6 +238,7 @@ function renderResult(j) {
       p.appendChild(fileLink(x[0], x[1]));
     });
   }
+  addResponses(p, j);
   const notes = $("notes");
   clear(notes);
   const pr = r.prepare;

@@ -1,7 +1,7 @@
 """HTTP test of the Emergency mode endpoints (/api/emergency/...) against the running app and a FAKE Workfront served from this script. Fabricated tables and records; a fake
 bearer token. Covers the setup answer, the confirmation rules, a Go run end to end (record type, fields, records, the three report files), the report download and its file
 name guard, the dev-only rule, and that the token and the record values never appear in a response, a report, the database or the server's log."""
-import json, os, sys, time, urllib.error, urllib.request
+import email, json, os, sys, time, urllib.error, urllib.request
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 B = "http://127.0.0.1:8765"
 ok = True
@@ -236,6 +236,14 @@ try:
     j5 = poll()
     check("a record Planning refuses in a 207 is counted as failed and the other loads", j5["result"]["counts"]["records_failed"] == 1 and j5["result"]["counts"]["records_loaded"] == 1, j5["result"] and j5["result"]["counts"])
     s, r = call("GET", "/api/emergency/failures?base_id=" + BASE + "&table_id=tC")
+    def answered(j):
+        """The server responses report of a job, decoded. Read from disk: it is the one report allowed to hold values, so it stays out of the no-value checks below."""
+        raw = open(os.path.join(folder, j["responses_file"]), "rb").read()
+        return "".join(p.get_payload(decode=True).decode("utf-8") for p in email.message_from_bytes(raw).walk() if not p.is_multipart())
+    rep = answered(j5) if j5.get("responses_file") else ""
+    check("the Go writes a server responses report with Planning's own words and the refused record", j5.get("responses_file", "").startswith("Git-R-Done-responses_") and "SECRETVALUE" in rep and "Refused: record recC2" in rep
+          and "INVALID_DATA" in rep and "Note Text" in rep and TOKEN not in rep, (j5.get("responses_file"), j5.get("responses_problem"), rep[:300]))
+    check("none of those words are in what the page is sent", "SECRETVALUE" not in json.dumps(j5), "value in the status answer")
     check("the failed record is listed and can be picked", s == 200 and r["allowed"] and [(x["record_id"], x["status"], x["selectable"]) for x in r["records"]] == [("recC2", "refused", True)] and "INVALID_DATA" in r["records"][0]["reason"], r)
     def dbody(mode, **k): return dict({"base_id": BASE, "table_id": "tC", "mode": mode, "record_id": "recC2", "actor_name": "Pat Example", "actor_initials": "PE", "confirm": conf("tC")}, **k)
     n0 = len(fake.reqs)
@@ -246,8 +254,12 @@ try:
     s, r = post("/api/emergency/diagnose", dbody("alone"))
     j6 = poll()
     check("sending the record alone sends one record and says it was refused", s == 200 and j6["kind"] == "diagnose" and j6["status"] == "done" and j6["result"]["status"] == "refused" and len(fake.reqs) == n0 + 1 and len(fake.reqs[-1][2]) == 1, (s, r, j6))
+    check("sending alone writes its own server responses report", j6.get("responses_file") not in (None, j5.get("responses_file")) or "SECRETVALUE" in answered(j6), j6.get("responses_file"))
+    time.sleep(1.1)                                             # the report name carries the second the job started
     s, r = post("/api/emergency/diagnose", dbody("fields"))
     j7 = poll()
+    rep = answered(j7) if j7.get("responses_file") else ""
+    check("one field at a time shows the full answer for the refused field, naming it", "Field set: Note Text" in rep and "SECRETVALUE" in rep and "HTTP 400" in rep and TOKEN not in rep, rep[:400])
     check("one field at a time keeps the record and names the refused field", s == 200 and j7["status"] == "done" and j7["result"]["status"] == "loaded_with_gaps"
           and [(f["field_name"], f["outcome"]) for f in j7["result"]["fields"]] == [("Note Text", "refused")], (s, r, j7))
     check("its report is written and downloads by name", call("GET", "/api/emergency/report?file=" + j7["result"]["files"]["report"], raw=True)[0] == 200, j7["result"]["files"])
@@ -257,9 +269,10 @@ try:
     post("/api/emergency/start", {"base_id": BASE, "table_id": "tC", "confirm": conf("tC")})
     j8 = poll()
     check("the next Go does not send the diagnosed record again", j8["result"]["counts"]["records_already_loaded"] == 2 and len(fake.posts("/records/bulk")) == bulks, j8["result"]["counts"])
+    check("a Go with nothing refused writes no server responses report", j8["responses_file"] is None and j8["responses_problem"] is None, j8)
     fake.poison = None
 
-    text = "\n".join(seen) + "".join(open(os.path.join(folder, f), encoding="utf-8", errors="replace").read() for f in os.listdir(folder))
+    text = "\n".join(seen) + "".join(open(os.path.join(folder, f), encoding="utf-8", errors="replace").read() for f in os.listdir(folder) if not f.startswith("Git-R-Done-responses_"))
     check("the Workfront token is in no response and no report", TOKEN not in text and fake.bad_auth == 0)
     check("no record value is in any response or report", "SECRETVALUE" not in text)
     s, log = call("GET", "/api/calllog")
