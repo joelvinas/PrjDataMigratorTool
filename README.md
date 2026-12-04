@@ -725,6 +725,15 @@ Creates Workfront Core custom fields (PARAM) from a CSV a person fills in. Code:
 - **The crosswalk table.** The existing `field_crosswalk` holds one dev and one prod ID per Airtable field, so migration 026 added `core_field_crosswalk` (one row per Core field this tool created, per environment). It is applied and folded into `DatabaseSchemaLibrary.sql` and the embedded DDL; a database without it is refused at connect like any other missing table, and Setup offers to create the missing tables (older databases: `python sql/apply_migrations.py`).
 - **Not verified against a real Workfront:** the `/param/search` filter (`name_Mod=eq`), reading `lastUpdateDate` from the create reply (one extra `GET /param/{id}` when it is missing), and how a duplicate name is refused. Tests use a fake Workfront with fabricated fields (`test/regression/corefields_test.py`, `corefields_api_test.py`).
 
+## Diagnosing failed records (on Git-R-Done)
+
+When a Go leaves records unloaded, the page shows **Failed records: find out why**. Planning's bulk reply (HTTP 207) gives only an error code per refused record, so these two steps work on **one record you pick**. Enter your name and initials first. Dev and uat only.
+
+- **Send this record alone** sends it by itself, with all its fields. If it loads, it is marked as loaded.
+- **Add this record one field at a time** creates it with only `AirtableRecordId`, then sets each field in turn, in field name order, and carries on after a refusal. Each field is listed as set, refused (with the HTTP status and error code), empty in the source, or not sent (the value cannot be converted). The record **stays in Planning**, marked as loaded, with refused fields empty. Nothing is deleted: use **Flush records** or **Reset table** to start the table over.
+
+Each run writes `Git-R-Done-diagnose_..._.mhtml` to `out/emergency`. It holds field names, IDs, outcomes and error codes, never a record value or Planning's message text. The list of failed records lasts until the server restarts; run Go again to rebuild it. A record that may already exist in Planning is listed but cannot be picked. **Not yet tried against a real Planning:** setting ordinary fields by update, and whether an update is checked the way a create is.
+
 ## Prune stale fields (on Git-R-Done)
 
 **What it is.** The rule that leaves out fields relying on a table set out of scope ("out of scope by proxy", `src/scopecascade.py`) arrived after some record types were already built in Planning. Git-R-Done reuses a record type and only adds the fields it is missing, so it never removes those fields: they stay in Planning, use slots (a record type may have at most 30 reference fields) and clutter the schema. **Prune stale fields** (`src/prunestale.py`) finds them and deletes only the ones a person approves. It is the scalpel; Flush records and Reset table are the sledgehammers.

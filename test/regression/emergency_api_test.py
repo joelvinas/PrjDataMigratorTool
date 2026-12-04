@@ -229,6 +229,36 @@ try:
     s, r = call("GET", "/api/emergency/setup?base_id=" + BASE + "&stage=production")
     check("the table shows as loaded in the production stage", {t["table_id"]: t["loaded"] for t in r["tables"]}.get("tC") is True, r["tables"])
 
+    # ---- failed records: the list after a Go, one record sent alone, then one field at a time
+    post("/api/emergency/reset", rbody(True, confirm=conf("tC")))
+    fake.poison = "note 2"
+    post("/api/emergency/start", {"base_id": BASE, "table_id": "tC", "confirm": conf("tC")})
+    j5 = poll()
+    check("a record Planning refuses in a 207 is counted as failed and the other loads", j5["result"]["counts"]["records_failed"] == 1 and j5["result"]["counts"]["records_loaded"] == 1, j5["result"] and j5["result"]["counts"])
+    s, r = call("GET", "/api/emergency/failures?base_id=" + BASE + "&table_id=tC")
+    check("the failed record is listed and can be picked", s == 200 and r["allowed"] and [(x["record_id"], x["status"], x["selectable"]) for x in r["records"]] == [("recC2", "refused", True)] and "INVALID_DATA" in r["records"][0]["reason"], r)
+    def dbody(mode, **k): return dict({"base_id": BASE, "table_id": "tC", "mode": mode, "record_id": "recC2", "actor_name": "Pat Example", "actor_initials": "PE", "confirm": conf("tC")}, **k)
+    n0 = len(fake.reqs)
+    for label, body in (("no name", dbody("alone", actor_name="")), ("no confirmation", dbody("alone", confirm=None)), ("production", dbody("alone", stage="production", confirm=conf("tC", "wsProd"))),
+                        ("an unknown record", dbody("alone", record_id="recC1")), ("no mode", dbody("both"))):
+        s, r = post("/api/emergency/diagnose", body)
+        check("a diagnosis with %s is refused and sends nothing" % label, s >= 400 and len(fake.reqs) == n0, (s, r))
+    s, r = post("/api/emergency/diagnose", dbody("alone"))
+    j6 = poll()
+    check("sending the record alone sends one record and says it was refused", s == 200 and j6["kind"] == "diagnose" and j6["status"] == "done" and j6["result"]["status"] == "refused" and len(fake.reqs) == n0 + 1 and len(fake.reqs[-1][2]) == 1, (s, r, j6))
+    s, r = post("/api/emergency/diagnose", dbody("fields"))
+    j7 = poll()
+    check("one field at a time keeps the record and names the refused field", s == 200 and j7["status"] == "done" and j7["result"]["status"] == "loaded_with_gaps"
+          and [(f["field_name"], f["outcome"]) for f in j7["result"]["fields"]] == [("Note Text", "refused")], (s, r, j7))
+    check("its report is written and downloads by name", call("GET", "/api/emergency/report?file=" + j7["result"]["files"]["report"], raw=True)[0] == 200, j7["result"]["files"])
+    s, r = call("GET", "/api/emergency/failures?base_id=" + BASE + "&table_id=tC")
+    check("the record can no longer be picked", r["records"][0]["status"] == "loaded_with_gaps" and not r["records"][0]["selectable"] and post("/api/emergency/diagnose", dbody("fields"))[0] == 409, r)
+    bulks = len(fake.posts("/records/bulk"))
+    post("/api/emergency/start", {"base_id": BASE, "table_id": "tC", "confirm": conf("tC")})
+    j8 = poll()
+    check("the next Go does not send the diagnosed record again", j8["result"]["counts"]["records_already_loaded"] == 2 and len(fake.posts("/records/bulk")) == bulks, j8["result"]["counts"])
+    fake.poison = None
+
     text = "\n".join(seen) + "".join(open(os.path.join(folder, f), encoding="utf-8", errors="replace").read() for f in os.listdir(folder))
     check("the Workfront token is in no response and no report", TOKEN not in text and fake.bad_auth == 0)
     check("no record value is in any response or report", "SECRETVALUE" not in text)

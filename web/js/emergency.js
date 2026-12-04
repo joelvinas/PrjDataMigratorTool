@@ -25,6 +25,66 @@ function applyGo() {
   $("btnLinksCheck").disabled = $("btnGo").disabled;
   $("btnLinks").disabled = $("btnGo").disabled || !(em.revisit && em.revisit.in_planning);
   $("btnCancel").hidden = !busy;
+  applyDiag();
+}
+
+/* ---------- failed records: one picked record, sent alone or added one field at a time ---------- */
+const diagPicked = () => (em.failed || []).find((r) => r.record_id === $("diagSel").value);
+function applyDiag() {
+  const busy = !!(em.job && em.job.status === "running");
+  const off = busy || !diagPicked() || !$("diagName").value.trim() || !$("diagInitials").value.trim();
+  $("btnDiagAlone").disabled = off;
+  $("btnDiagFields").disabled = off;
+}
+
+async function loadFailures() {
+  const card = $("diagCard");
+  if (!baseNow() || !tableNow() || !(em.setup && em.setup.configured)) { em.failed = []; card.hidden = true; return; }
+  const asked = tableNow() + " " + stageNow();
+  const d = await api("GET", "/api/emergency/failures?" + q() + "&table_id=" + encodeURIComponent(tableNow()));
+  if (asked !== tableNow() + " " + stageNow()) return;
+  em.failed = d.records;
+  card.hidden = !d.records.length;
+  const sel = $("diagSel"), keep = sel.value;
+  clear(sel);
+  const open = d.records.filter((r) => r.selectable);
+  open.forEach((r) => sel.appendChild(el("option", { value: r.record_id, text: r.record_id })));
+  if (!open.length) sel.appendChild(el("option", { value: "", text: "(no refused record left to pick)" }));
+  /* keep the picked record while it can still be picked, else move to the next refused one after it */
+  sel.value = open.some((r) => r.record_id === keep) ? keep : open.length ? (open.find((r) => r.record_id > keep) || open[0]).record_id : "";
+  const tb = $("diagListGrid").querySelector("tbody");
+  clear(tb);
+  d.records.forEach((r) => tb.appendChild(el("tr", { class: r.status === "loaded" ? "out-ok" : r.status === "refused" ? "out-fail" : "out-hold" }, [td(r.record_id), td(r.status_text), richTd(r.reason)])));
+  applyDiag();
+}
+
+function clearDiagResult() { setMsg("diagMsg", "", ""); clear($("diagFiles")); $("diagFieldWin").hidden = true; }
+
+function renderDiag(j) {
+  const r = j.result;
+  clearDiagResult();
+  if (!r) { setMsg("diagMsg", j.error || "The diagnosis did not finish.", "err"); return; }
+  setMsg("diagMsg", "Record " + r.record_id + ": " + r.message, r.status === "loaded" ? "ok" : "warn");
+  const p = $("diagFiles");
+  p.appendChild(document.createTextNode("Report (also saved in the out/emergency folder): "));
+  p.appendChild(fileLink(r.files.report, "diagnosis report (.mhtml)"));
+  const tb = $("diagFieldGrid").querySelector("tbody");
+  clear(tb);
+  r.fields.forEach((x) => tb.appendChild(el("tr", { class: x.outcome === "set" ? "out-ok" : x.outcome === "refused" ? "out-fail" : x.outcome === "empty" ? null : "out-hold" },
+    [td(x.field_name + " (" + x.field_id + ")"), td(x.type), td(x.outcome), td(x.detail)])));
+  $("diagFieldWin").hidden = !r.fields.length;
+}
+
+async function diagnose(mode) {
+  const r = diagPicked();
+  if (!r) return;
+  const what = mode === "alone" ? "Send record " + r.record_id + " by itself" : "Add record " + r.record_id + " one field at a time (it stays in Planning, with any refused field empty)";
+  if (!window.confirm(what + " to the table \"" + tableLabel() + "\" in the " + stageLabel() + " Workspace " + wsNow() + "?")) return;
+  showGlobalError("");
+  clearDiagResult();
+  await api("POST", "/api/emergency/diagnose", { base_id: baseNow(), table_id: tableNow(), stage: stageNow(), mode, record_id: r.record_id, actor_name: $("diagName").value, actor_initials: $("diagInitials").value, confirm: { table_id: tableNow(), workspace_id: wsNow() } });
+  await follow();
+  if (!em.timer && em.job && em.job.status === "running") em.timer = setInterval(() => poll().catch((e) => { stopTimer(); showGlobalError(e.message); }), 1500);
 }
 
 /* Flush records needs a record type in Planning for the chosen table (a table never run has nothing to flush) */
@@ -70,6 +130,8 @@ async function loadSetup() {
   applyGo();
   await loadFormulas().catch(() => { $("formulaCard").hidden = true; });
   await loadLinks().catch(() => { $("linksCard").hidden = true; });
+  clearDiagResult();
+  await loadFailures().catch(() => { $("diagCard").hidden = true; });
   await follow();
 }
 
@@ -193,16 +255,19 @@ function renderJob(j) {
   em.job = j;
   const p = j.progress || {};
   $("progress").textContent = j.status === "running"
-    ? (p.phase === "flush" ? "Deleting records: " + fmt(p.deleted || 0) + " deleted" + (p.failed ? ", " + fmt(p.failed) + " refused" : "")
+    ? (p.phase === "diagnose" ? "Setting fields one at a time: " + fmt(p.done || 0) + " of " + fmt(p.total || 0) + (p.item ? " (" + p.item + ")" : "")
+      : p.phase === "flush" ? "Deleting records: " + fmt(p.deleted || 0) + " deleted" + (p.failed ? ", " + fmt(p.failed) + " refused" : "")
       : p.phase === "prune" ? "Deleting fields: " + fmt(p.done || 0) + " of " + fmt(p.total || 0) + (p.item ? " (" + p.table + ": " + p.item + ")" : "")
       : p.phase === "reaudit" || p.phase === "audit" ? "Checking that nothing changed since the audit"
       : ({ fields: "Creating fields", records: "Loading records", links: "Setting links", reread: "Reading the table from Airtable", check: "Checking the records already in Planning" }[p.phase] || "Working") + (p.total ? ": " + fmt(p.done || 0) + " of " + fmt(p.total) : "") + (p.item && p.phase === "fields" ? " (" + p.item + ")" : "") + (p.left_out && p.phase === "fields" ? "; " + fmt(p.left_out) + " other field(s) are left out (the result says why)" : "")) : "";
   if (j.status !== "running") {
     stopTimer();
-    if (j.kind === "prune") { if (typeof pruneJobDone === "function") pruneJobDone(j); }
+    if (j.kind === "diagnose") renderDiag(j);
+    else if (j.kind === "prune") { if (typeof pruneJobDone === "function") pruneJobDone(j); }
     else if (j.kind === "flush") { $("resultCard").hidden = true; $("linksResultCard").hidden = true; showFlush(j); }
     else if (j.kind === "links") { $("resultCard").hidden = true; renderLinksResult(j); } else { $("linksResultCard").hidden = true; renderResult(j); }
     loadLinks().catch(() => {});
+    loadFailures().catch(() => {});
     refreshPicker().catch(() => {});
   }
   applyGo();
@@ -326,7 +391,11 @@ startPage("emergency", { afterConnect }, () => {
   watchSort("fieldGrid");
   $("baseId").addEventListener("input", guarded(loadSetup));
   $("stageSel").addEventListener("change", guarded(async () => { setMsg("resetMsg", "", ""); $("forgetRow").hidden = true; $("resultCard").hidden = true; $("linksResultCard").hidden = true; await loadSetup(); }));
-  $("tableSel").addEventListener("change", () => { setMsg("resetMsg", "", ""); $("forgetRow").hidden = true; applyGo(); loadFormulas().catch((e) => { $("formulaCard").hidden = true; showGlobalError(e.message); }); loadLinks().catch((e) => { $("linksCard").hidden = true; showGlobalError(e.message); }); });
+  ["diagName", "diagInitials"].forEach((id) => $(id).addEventListener("input", applyDiag));
+  $("diagSel").addEventListener("change", applyDiag);
+  $("btnDiagAlone").addEventListener("click", guarded(() => diagnose("alone")));
+  $("btnDiagFields").addEventListener("click", guarded(() => diagnose("fields")));
+  $("tableSel").addEventListener("change", () => { setMsg("resetMsg", "", ""); $("forgetRow").hidden = true; clearDiagResult(); loadFailures().catch((e) => { $("diagCard").hidden = true; showGlobalError(e.message); }); applyGo(); loadFormulas().catch((e) => { $("formulaCard").hidden = true; showGlobalError(e.message); }); loadLinks().catch((e) => { $("linksCard").hidden = true; showGlobalError(e.message); }); });
   $("btnGo").addEventListener("click", guarded(go));
   $("btnLinksCheck").addEventListener("click", guarded(() => runLinks(false)));
   $("btnLinks").addEventListener("click", guarded(() => runLinks(true)));
