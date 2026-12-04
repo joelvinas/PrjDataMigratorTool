@@ -2,7 +2,7 @@
 records, a fake token. Checks: the page sits in the navigation right after Git-R-Done; opening it sends nothing; production is refused on the page; the buttons unlock only after the
 Workspace check and Go only with a name and initials; Plan shows the steps and sends nothing; the confirmation names the Workspace and Cancel sends nothing; a run end to end shows
 its status, the tables not done, the timing and every step; no token or record value reaches the page; every scrolling window takes keyboard focus; no script error."""
-import json, os, sys, urllib.request
+import json, os, sqlite3, sys, urllib.request
 try:
     from playwright.sync_api import sync_playwright
 except ImportError:
@@ -29,6 +29,14 @@ def handle(m, path, body, auth):
 fake.handle = handle
 srv = fx.start()
 fx.build()
+# two fields that are empty in every record of a profiled table, and that Planning refuses: they can be abandoned from the result
+c = sqlite3.connect(DBF)
+for fid, name in (("fC2", "Empty Bad"), ("fC3", "Empty Worse")):
+    c.execute("insert into airtable_fields(base_id, table_id, table_name, field_id, field_name, data_type, row_count, null_count, updated_at) values (?,?,?,?,?,'singleLineText',2,2,'2026-01-01 10:00:00.000000')",
+              (BASE, "tC", "Notes", fid, name))
+c.execute("insert into api_call_log(source_system, purpose, http_method, endpoint, base_id, table_id, success) values ('Airtable','profile_page','GET','/x',?,'tC',1)", (BASE,))
+c.commit(); c.close()
+fake.refuse_fields = {n for x in ("Empty Bad", "Empty Worse") for n in (x, "PRE-" + x)}
 post("/api/db/connect", {"path": DBF})
 orig = fx.set_config()
 try:
@@ -116,8 +124,53 @@ try:
         pg.focus("#notDoneWin")
         check("a window can be focused from the keyboard", pg.evaluate("document.activeElement.id") == "notDoneWin")
 
+        # ---- abandoning an empty field from the result
+        def stored(fid):
+            c = sqlite3.connect(DBF)
+            try:
+                return c.execute("select abandoned, abandoned_by, abandoned_reason from field_names where airtable_field_id=?", (fid,)).fetchone()
+            finally:
+                c.close()
+        one, two = "#notDoneGrid button.abandon[data-field=fC2]", "#notDoneGrid button.abandon-reason[data-field=fC3]"
+        check("each empty field named in a cause offers Abandon and Abandon with reason, and nothing is abandoned yet", pg.is_enabled(one) and pg.is_enabled(two)
+              and "null count 2 of 2 rows" in pg.inner_text("#notDoneGrid") and not (stored("fC2") or [0])[0], pg.inner_text("#notDoneGrid"))
+        pg.fill("#actorInitials", "")
+        check("both are closed without initials", pg.is_disabled(one) and pg.is_disabled(two))
+        pg.fill("#actorInitials", "TP")
+        n_dialogs = len(dialogs)
+        pg.click(one)
+        pg.wait_for_selector("#notDoneGrid button.undo[data-field=fC2]")
+        got = stored("fC2")
+        check("one click records it with who and the null count, with no dialog", got[0] == 1 and got[1] == "Test Person (TP)" and got[2].startswith("Empty in the profile (null count 2 of 2 rows).")
+              and "Reason given" not in got[2] and len(dialogs) == n_dialogs and "abandoned by Test Person (TP)" in pg.inner_text("#notDoneGrid"), (got, dialogs[n_dialogs:]))
+        pg.click(two)
+        pg.wait_for_function("document.activeElement && document.activeElement.id === 'abandonReason'")
+        pg.keyboard.press("Escape")
+        check("Escape closes the reason box and records nothing", pg.query_selector("#abandonReason") is None and not (stored("fC3") or [0])[0])
+        pg.click(two)
+        pg.click("#abandonConfirm")
+        check("Confirm with an empty box is refused with a hint", "Type a reason" in pg.inner_text("#abandonMsg") and not (stored("fC3") or [0])[0])
+        pg.fill("#abandonReason", "nobody fills this in")
+        pg.route("**/api/runall/abandon", lambda route: route.fulfill(status=409, content_type="application/json", body=json.dumps({"error": "A job is going."})))
+        pg.press("#abandonReason", "Enter")
+        pg.wait_for_function("document.getElementById('abandonMsg').textContent.includes('A job is going')")
+        check("a refusal keeps the box open with what was typed", pg.input_value("#abandonReason") == "nobody fills this in")
+        pg.unroute("**/api/runall/abandon")
+        pg.press("#abandonReason", "Enter")
+        pg.wait_for_selector("#notDoneGrid button.undo[data-field=fC3]")
+        check("the typed reason is recorded after the facts and shown", stored("fC3")[2].endswith(" Reason given: nobody fills this in") and "nobody fills this in" in pg.inner_text("#notDoneGrid"), stored("fC3"))
+        pg.reload()
+        pg.wait_for_selector("#notDoneGrid button.undo[data-field=fC3]")
+        check("a reload of the page still shows the decisions", pg.query_selector("#notDoneGrid button.undo[data-field=fC2]") is not None)
+        pg.fill("#actorName", "Test Person"); pg.fill("#actorInitials", "TP")
+        pg.click("#notDoneGrid button.undo[data-field=fC3]")
+        pg.fill("#abandonReason", "it is needed after all")
+        pg.click("#abandonConfirm")
+        pg.wait_for_selector("#notDoneGrid button.abandon[data-field=fC3]")
+        check("Undo needs a reason, restores the field and offers it again", not stored("fC3")[0])
+
         # ---- a name in a sentence (namedrefs / richText): bold, its ID folded away, opened by a click, the ID alone selected by one click, the arrow keys still scroll
-        pg.evaluate("""() => { const tb = document.querySelector('#notDoneGrid tbody');
+        pg.evaluate("""() => { const tb = document.querySelector('#notDoneGrid tbody'); tb.replaceChildren();            // only the fabricated sentences below
             for (let i = 0; i < 60; i++) tb.appendChild(el('tr', {}, [td('x'), td('T' + i), richTd('the reference field of link [Joinlist] (fldJoinAAAAAAAAA' + i + ') was refused (HTTP 400, INVALID_DATA)'), td(''), td('')])); }""")
         ref = "#notDoneGrid details.ref >> nth=0"
         check("the name shows bracketed and bold, its ID hidden", pg.inner_text(ref + " >> summary") == "[Joinlist]" and not pg.is_visible("#notDoneGrid .refid >> nth=0")

@@ -67,6 +67,7 @@ import prunestale_report
 import recalcflag
 import recalcstore
 import migrationreports
+import abandonoffer
 import orchestrator
 import orchestrator_report
 import extractcsv
@@ -6951,6 +6952,44 @@ def api_runall_retry(body):
     return {"recorded": True, "request_id": rid}
 
 
+def _ra_field_decision(body, write):
+    """Abandon, or restore, one field named in the result of the finished run this app holds. `write(conn, job, field_id, name, initials)` makes the change; the result's field lists
+    are then worked out again, so a reloaded page shows the decision. Refused while any job that uses the field decisions is going."""
+    name, initials = _ra_actor(body)
+    run_id, field_id = str(body.get("run_id") or "").strip(), str(body.get("field_id") or "").strip()
+    if not ID_SAFE_RE.match(field_id):
+        raise AppError("Choose the field.")
+    with _rajob_lock:
+        _ra_refuse_if_running()
+        for cur, what in ((EMJOB["current"], "A Git-R-Done job"), (LOADJOB["current"], "A Load a table step"), (RKJOB["current"], "A re-key step")):
+            if cur and cur.status == "running":
+                raise AppError("%s is going. Wait for it or cancel it before abandoning or restoring a field." % what, 409)
+        job = RAJOB["current"]
+        if not job or not job.result or job.result.get("run_id") != run_id:
+            raise AppError("The result of that run is no longer held by the app. Run again, or use the Field names page.", 409)
+        tables = job.result["tables"]
+        if not any(o["field_id"] == field_id for t in tables for o in t.get("abandon") or []):
+            raise AppError("That field is not named in the result of this run.", 404)
+        with db(job.db_path) as conn:
+            _names(write, conn, job, field_id, name, initials)
+            found = _names(abandonoffer.offers, conn, job.base, tables, run_id)
+        for t in tables:
+            t["abandon"] = _lt_out(found.get(t["table_id"], []))
+    return {"abandon": {t["table_id"]: t["abandon"] for t in tables}}
+
+
+def api_runall_abandon(body):
+    """A person abandons an empty field from the result: one click records the facts; an optional typed `reason` is stored after them. Never automatic."""
+    typed = body.get("reason")
+    return _ra_field_decision(body, lambda conn, job, fid, name, initials: abandonoffer.abandon(conn, job.base, extract_dir(), job.result["run_id"], fid, name, initials, typed))
+
+
+def api_runall_unabandon(body):
+    """Undo of an abandon from the result. A reason is required, as on the Field names page."""
+    reason = body.get("reason")
+    return _ra_field_decision(body, lambda conn, job, fid, name, initials: names_store.unabandon(conn, job.base, abandonoffer.actor(name, initials), fid, reason))
+
+
 def _ra_job_view():
     job = RAJOB["current"]
     if not job:
@@ -7907,7 +7946,7 @@ POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_creat
                "/api/calcfields/preflight": api_calcfields_preflight, "/api/calcfields/forms/upload": api_calcfields_forms_upload, "/api/calcfields/form/check": api_calcfields_form_check,
                "/api/calcfields/push": api_calcfields_push, "/api/calcfields/push/cancel": api_calcfields_push_cancel, "/api/calcfields/approve": api_calcfields_approve,
                "/api/corefields/scan": api_corefields_scan, "/api/corefields/create": api_corefields_create, "/api/corefields/reset": api_corefields_reset, "/api/corefields/cancel": api_corefields_cancel,
-               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/prune/recalc": api_prune_recalc, "/api/prune/recalc/save": api_prune_recalc_save, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
+               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/prune/recalc": api_prune_recalc, "/api/prune/recalc/save": api_prune_recalc_save, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/runall/abandon": api_runall_abandon, "/api/runall/unabandon": api_runall_unabandon, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
                "/api/forms/save": api_forms_save, "/api/forms/preview": api_forms_preview,
                "/api/automations/save": api_automations_save,
                "/api/names/preview": api_names_preview, "/api/datatypes/apply": api_datatypes_apply, "/api/lookups/assign": api_lookups_assign, "/api/lookups/unassign": api_lookups_unassign, "/api/lookups/rename": api_lookups_rename, "/api/lookups/delete": api_lookups_delete, "/api/datatypes/default": api_datatypes_default,

@@ -1,7 +1,7 @@
 "use strict";
 /* Run everything: every in-scope table into the Workspace of the chosen Planning stage, in rounds (src/orchestrator.py). The page asks the server to plan, run, resume, cancel, end an
    unfinished run or record a Try again, and shows the answer: table and field names, counts, classes, error codes and durations. No record value and no token is ever in a reply. */
-const ra = { setup: null, proven: "", job: null, timer: null, liveJob: null };
+const ra = { setup: null, proven: "", job: null, timer: null, liveJob: null, result: null, box: null, saving: false };
 const baseNow = () => $("baseId").value.trim();
 const stageNow = () => $("stageSel").value;
 const wsNow = () => (ra.setup && ra.setup.workspace_id) || "";
@@ -41,6 +41,7 @@ function applyState() {
   $("btnCancel").hidden = !busy();
   $("stageSel").disabled = busy();
   $("btnEnd").disabled = !who || !$("endReason").value.trim() || busy();
+  document.querySelectorAll("#notDoneGrid button.needs-who").forEach((b) => { b.disabled = !who || busy() || ra.saving; });
   let why = "";
   if (ra.setup && ra.setup.stage_refused) why = ra.setup.stage_refused;
   else if (allowed() && !provenNow()) why = "Check the Workspace first: the buttons unlock once Workfront answers.";
@@ -228,6 +229,94 @@ async function start(resumeOf) {
   await follow();
 }
 
+/* ---------- tables not done, and the fields their causes name ---------- */
+function renderNotDone() {
+  const nb = $("notDoneGrid").querySelector("tbody");
+  clear(nb);
+  /* The table most links of other tables wait on first; then by class (needs decision first), then by name. */
+  const notDone = ra.result.tables.filter((t) => t.class !== "done");
+  notDone.sort((a, b) => b.links_waiting_on - a.links_waiting_on || CLASS_ORDER.indexOf(a.class) - CLASS_ORDER.indexOf(b.class) || a.table_name.localeCompare(b.table_name)).forEach((t) => {
+    const btns = el("td", {}, ["run_table", "run_links"].map((a) => el("button", { type: "button", class: "small", "data-table": t.table_id, "data-action": a,
+      text: a === "run_table" ? "Go step" : "Links step", title: "Record that you fixed something the tool cannot see, so this step runs on the next Go" })));
+    nb.appendChild(el("tr", { class: CLASS_ROW[t.class] || null }, [td(CLASS_NAME[t.class] || t.class), td(t.table_name), td(t.refused, "num"), td(t.links_waiting_on, "num"), richTd(t.causes.map(causeText).join("; ")), fixCell(t), fieldsCell(t), btns]));
+    const o = ra.box && ra.box.table === t.table_id && (t.abandon || []).find((x) => x.field_id === ra.box.field);
+    if (o) nb.appendChild(boxRow(o));
+  });
+  nb.querySelectorAll("button[data-action]").forEach((b) => b.addEventListener("click", guarded(() => retry(b.dataset.table, b.dataset.action))));
+  applyState();
+}
+
+/* One field named in a table's causes: what a person can do with it, or what was done, or (folded away) why it cannot be abandoned. */
+function fieldsCell(t) {
+  const cell = el("td", {}), no = [];
+  const button = (o, text, cls, run) => {
+    const b = el("button", { type: "button", class: "small " + cls, "data-field": o.field_id, text: text });
+    b.addEventListener("click", run);
+    return b;
+  };
+  const open = (o, kind) => () => { ra.box = { table: t.table_id, field: o.field_id, kind: kind, text: "", focus: true }; setMsg("abandonMsg", "", ""); renderNotDone(); };
+  (t.abandon || []).forEach((o) => {
+    const name = refText(o.field_name, o.field_id) + (o.table_id === t.table_id ? "" : " in " + refText(o.table_name, o.table_id));
+    if (o.abandoned) {
+      cell.appendChild(el("div", { class: "abandon-item" }, richText(name + ": abandoned by " + (o.abandoned.by || "?") + " on " + (o.abandoned.at || "?") + " UTC. "),
+        el("span", { class: "hint", text: o.abandoned.reason || "" }), " ", button(o, "Undo", "needs-who undo", open(o, "undo"))));
+    } else if (o.can_abandon) {
+      cell.appendChild(el("div", { class: "abandon-item" }, richText(name + ": empty (null count " + fmt(o.nulls) + " of " + fmt(o.rows) + " rows) "),
+        button(o, "Abandon", "needs-who abandon", () => decideField("abandon", o, undefined)), " ", button(o, "Abandon with reason...", "needs-who abandon-reason", open(o, "abandon"))));
+    } else {
+      no.push(el("div", {}, richText(name + ": " + o.why_not + (o.why_not === "has values" ? " (" + fmt(o.rows - o.nulls) + " of " + fmt(o.rows) + " rows)" : ""))));
+    }
+  });
+  if (no.length) cell.appendChild(el("details", { class: "abandon-no" }, el("summary", { text: no.length + " field(s) that cannot be abandoned" }), no));
+  return cell;
+}
+
+/* The box under a row where a person types a reason: to abandon with their own words, or to undo. What is typed is kept in ra.box, so redrawing the grid never loses it. */
+function boxRow(o) {
+  const undo = ra.box.kind === "undo";
+  const input = el("input", { type: "text", id: "abandonReason", class: "wide", maxlength: String(undo ? 500 : o.reason_room), "aria-label": "Reason",
+    placeholder: undo ? "Why is this field being restored? (required)" : "Your reason (stored after the null count)" });
+  input.value = ra.box.text;
+  const confirm = () => {
+    if (!input.value.trim()) { setMsg("abandonMsg", undo ? "Type why the field is being restored." : "Type a reason, or press Cancel and use Abandon.", "warn"); input.focus(); return; }
+    decideField(undo ? "unabandon" : "abandon", o, input.value);
+  };
+  const cancel = () => { ra.box = null; setMsg("abandonMsg", "", ""); renderNotDone(); };
+  input.addEventListener("input", () => { ra.box.text = input.value; });
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") { ev.preventDefault(); confirm(); } else if (ev.key === "Escape") { ev.preventDefault(); cancel(); }
+  });
+  const ok = el("button", { type: "button", class: "small needs-who", id: "abandonConfirm", text: "Confirm" });
+  ok.addEventListener("click", confirm);
+  const no = el("button", { type: "button", class: "small", id: "abandonCancel", text: "Cancel" });
+  no.addEventListener("click", cancel);
+  if (ra.box.focus) { ra.box.focus = false; setTimeout(() => input.focus(), 0); }
+  return el("tr", { class: "reason" }, el("td", { colspan: "8" }, el("div", { class: "row" },
+    el("b", {}, richText((undo ? "Restore " : "Abandon ") + refText(o.field_name, o.field_id))), input, ok, no)));
+}
+
+/* Record one decision. A refusal is shown beside the grid and the box stays open with what was typed. */
+async function decideField(kind, o, reason) {
+  if (ra.saving) return;
+  if (!nameNow() || !initialsNow()) { setMsg("abandonMsg", "Enter your name and initials first.", "warn"); return; }
+  ra.saving = true;
+  applyState();
+  const body = Object.assign({ run_id: ra.result.run_id, field_id: o.field_id }, actor());
+  if (reason !== undefined) body.reason = reason;
+  try {
+    const d = await api("POST", "/api/runall/" + kind, body);
+    ra.result.tables.forEach((t) => { t.abandon = d.abandon[t.table_id] || []; });
+    ra.box = null;
+    ra.saving = false;
+    renderNotDone();
+    setMsg("abandonMsg", refText(o.field_name, o.field_id) + (kind === "abandon" ? " was abandoned and recorded. Its table is run again on the next Go." : " was restored and recorded."), "ok");
+  } catch (e) {
+    ra.saving = false;
+    setMsg("abandonMsg", e.message, "err");
+    applyState();
+  }
+}
+
 /* ---------- the result ---------- */
 function renderResult(r, file) {
   $("resultCard").hidden = false;
@@ -242,17 +331,11 @@ function renderResult(r, file) {
   rows.forEach(([k, v]) => sb.appendChild(el("tr", {}, [td(k), td(v, "num")])));
   $("reportLink").textContent = "";
   if (file) $("reportLink").appendChild(el("a", { href: "/api/runall/report?file=" + encodeURIComponent(file), text: "Download the report (" + file + ")" }));
-  const nb = $("notDoneGrid").querySelector("tbody");
-  clear(nb);
-  /* The table most links of other tables wait on first; then by class (needs decision first), then by name. */
-  notDone.sort((a, b) => b.links_waiting_on - a.links_waiting_on || CLASS_ORDER.indexOf(a.class) - CLASS_ORDER.indexOf(b.class) || a.table_name.localeCompare(b.table_name)).forEach((t) => {
-    const btns = el("td", {}, ["run_table", "run_links"].map((a) => el("button", { type: "button", class: "small", "data-table": t.table_id, "data-action": a,
-      text: a === "run_table" ? "Go step" : "Links step", title: "Record that you fixed something the tool cannot see, so this step runs on the next Go" })));
-    nb.appendChild(el("tr", { class: CLASS_ROW[t.class] || null }, [td(CLASS_NAME[t.class] || t.class), td(t.table_name), td(t.refused, "num"), td(t.links_waiting_on, "num"), richTd(t.causes.map(causeText).join("; ")), fixCell(t), btns]));
-  });
+  if (!ra.result || ra.result.run_id !== r.run_id) { ra.box = null; setMsg("abandonMsg", "", ""); }
+  ra.result = r;
+  renderNotDone();
   setMsg("uncountedMsg", (r.uncounted_links || []).length ? "Links from these tables are not counted, because their saved record file could not be read: " +
     r.uncounted_links.map((x) => refText(x.table_name, x.table_id)).join(", ") + "." : "", "warn");
-  nb.querySelectorAll("button[data-action]").forEach((b) => b.addEventListener("click", guarded(() => retry(b.dataset.table, b.dataset.action))));
   const kb = $("skipGrid").querySelector("tbody");
   clear(kb);
   r.steps.filter((s) => s.outcome_class === "skipped").forEach((s) => kb.appendChild(el("tr", {}, [td(s.round), td(s.table_name), td(ACTION_NAME[s.action] || s.action), richTd(s.detail)])));
