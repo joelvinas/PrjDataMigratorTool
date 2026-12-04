@@ -548,7 +548,7 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
             row.update(outcome="skipped", reason=SKIP_TYPES[f["data_type"]])
             continue
         if f["abandoned"]:
-            row.update(outcome="skipped", reason="skipped (abandoned by a person on the Field names page)")
+            row.update(outcome="skipped", reason="skipped (removed from the import by a person: the abandon decision records who, when and why)")
             continue
         if f["merged"]:
             row.update(outcome="skipped", reason="skipped (merged into another field by a consolidation group)")

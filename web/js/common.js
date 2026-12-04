@@ -206,6 +206,7 @@ function savedBase() { try { return sessionStorage.getItem(BASE_KEY) || ""; } ca
 const NAV_PAGES = [
   { key: "setup", href: "/setup", label: "Setup", sub: "Database, token, base" },
   { key: "stage1", href: "/stage1", label: "Stage 1: Data", sub: "Steps 3 to 6" },
+  { key: "fieldselect", href: "/fieldselect", label: "Field selection", sub: "Remove fields from the import" },
   { key: "stage2", href: "/stage2", label: "Stage 2: Forms", sub: "Form recorder" },
   { key: "stage3", href: "/stage3", label: "Stage 3: Automations", sub: "Automation recorder" },
   { key: "names", href: "/names", label: "Field names", sub: "Naming rules and review" },

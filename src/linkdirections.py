@@ -182,6 +182,26 @@ def out_table_ids(conn):
     return {r[0] for r in conn.execute("SELECT table_id FROM table_scope WHERE decision='out'")}
 
 
+# ------------------------------------------------------------------ fields a person removed
+def removed_ids(conn):
+    """The field IDs a person removed from the import (field_names.abandoned). An empty set when the database has no field_names table."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='field_names'").fetchone():
+        return set()
+    return {r[0] for r in conn.execute("SELECT airtable_field_id FROM field_names WHERE abandoned=1")}
+
+
+def converted_ids(rows, removed):
+    """The link fields that became ONE-WAY because a person removed the other side of the pair (owner, 3 December 2026): such a field needs no direction decision."""
+    by_field = {r["field_id"]: r for r in rows}
+    out = set()
+    for i in removed:
+        a = by_field.get(i)
+        b = by_field.get(a["inverse_link_field_id"]) if a is not None and a["inverse_link_field_id"] else None
+        if b is not None and b["field_id"] != i and b["field_id"] not in removed and b["inverse_link_field_id"] == i:
+            out.add(b["field_id"])
+    return out
+
+
 # ------------------------------------------------------------------ stored decisions (field_relationships)
 def has_direction_columns(conn):
     return "suggested_type" in {r[1] for r in conn.execute("PRAGMA table_info(field_relationships)")}
@@ -311,4 +331,7 @@ def field_states(conn):
     rows = [r for r in conn.execute("SELECT f.*, (f.updated_at < (SELECT MAX(x.updated_at) FROM airtable_fields x WHERE x.base_id = f.base_id)) AS stale FROM airtable_fields f")
             if not r["stale"] and r["table_id"] not in out_ids]
     tables = {r["table_id"] for r in rows}
-    return {f["field_id"]: u["decision"] is not None for u in build_units(rows, read_stored(conn)) for f in u["fields"] if all(x["linked_table_id"] in tables for x in u["fields"])}
+    removed = removed_ids(conn)
+    converted = converted_ids(rows, removed)
+    out = {f["field_id"]: u["decision"] is not None for u in build_units(rows, read_stored(conn)) for f in u["fields"] if all(x["linked_table_id"] in tables for x in u["fields"])}
+    return {i: (True if i in converted else v) for i, v in out.items() if i not in removed}       # a removed link is never set, so it has no direction to decide

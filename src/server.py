@@ -68,6 +68,7 @@ import recalcflag
 import recalcstore
 import migrationreports
 import abandonoffer
+import fieldremoval
 import orchestrator
 import orchestrator_report
 import extractcsv
@@ -2142,10 +2143,13 @@ def compute_graph(conn, mode="literal", detail=None):
     out_ids = {r["table_id"] for r in conn.execute("SELECT table_id FROM table_scope WHERE decision='out'")}
     out_names = {r["table_id"]: r["table_name"] for r in rows if r["table_id"] in out_ids}
     rows = [r for r in rows if r["table_id"] not in out_ids]
+    removed = ld.removed_ids(conn)
     tables, base_of = {}, {}
     for r in rows:
         tables[r["table_id"]] = r["table_name"]
         base_of[r["table_id"]] = r["base_id"]
+    # A link field a person removed orders nothing; the other side of its pair stays, as a one-way link.
+    rows = [r for r in rows if r["field_id"] not in removed]
     by_field = {r["field_id"]: r for r in rows}
     # A link to a discarded table is dropped with it: it is not listed, ordered or drawn.
     links = [r for r in rows if r["linked_table_id"] and r["linked_table_id"] not in out_ids]
@@ -2434,7 +2438,11 @@ def _direction_payload(conn):
                 "message": "Link directions need migrations 015 to 017 on this database."}
     rows = _link_direction_rows(conn)
     tables = {r["table_id"] for r in rows}
-    units = [u for u in ld.build_units(rows, ld.read_stored(conn)) if all(f["linked_table_id"] in tables for f in u["fields"])]
+    removed = ld.removed_ids(conn)
+    units = [u for u in ld.build_units(rows, ld.read_stored(conn)) if all(f["linked_table_id"] in tables for f in u["fields"])
+             and not any(f["field_id"] in removed for f in u["fields"])]           # a pair with a removed side asks for nothing; it is listed in removed_links
+    removed_links = _removed_link_rows(conn, rows, removed)
+    rows = [r for r in rows if r["field_id"] not in removed]
     for u in units:
         u["status"] = "undecided" if not u["decision"] else ("automatic" if u["decision"]["ordering"] == "automatic" else "confirmed")
         u["decision"] = None if not u["decision"] else {k: u["decision"][k] for k in ("field_id", "relationship_type", "tiebreaker")}
@@ -2444,7 +2452,26 @@ def _direction_payload(conn):
               "automatic": sum(1 for u in units if u["status"] == "automatic"),
               "two_way": sum(1 for u in units if len(u["fields"]) == 2), "one_way": sum(1 for u in units if len(u["fields"]) == 1)}
     return {"available": True, "pairs": units, "counts": counts, "schema_build_blocked": undecided > 0, "type_labels": ld.TYPE_LABEL, "connection_counts": ld.connection_counts(rows), "connection_cap": ld.CAP,
-            "out_of_scope_links": _out_of_scope_link_rows(conn)}
+            "out_of_scope_links": _out_of_scope_link_rows(conn), "removed_links": removed_links}
+
+
+def _removed_link_rows(conn, rows, removed):
+    """The link fields a person removed, each with who, when and why, and the other side that became a one-way link (it needs no direction decision). Schema and decisions only."""
+    if not removed:
+        return []
+    by_field = {r["field_id"]: r for r in rows}
+    converted = ld.converted_ids(rows, removed)
+    why = {r["airtable_field_id"]: r for r in conn.execute("SELECT airtable_field_id, abandoned_by, abandoned_at, abandoned_reason FROM field_names WHERE abandoned=1")}
+    out = []
+    for r in rows:
+        if r["field_id"] not in removed or r["data_type"] != "multipleRecordLinks":
+            continue
+        d, p = why[r["field_id"]], by_field.get(r["inverse_link_field_id"])
+        kept = p if p is not None and p["field_id"] in converted else None
+        out.append({"table_name": r["table_name"], "field_id": r["field_id"], "field_name": r["field_name"], "one_way_field_id": kept["field_id"] if kept else None,
+                    "one_way_field_name": kept["field_name"] if kept else None, "one_way_table_name": kept["table_name"] if kept else None,
+                    "decision": "removed by %s on %s: %s" % (d["abandoned_by"], d["abandoned_at"], d["abandoned_reason"])})
+    return sorted(out, key=lambda x: (x["table_name"].lower(), x["field_name"].lower(), x["field_id"]))
 
 
 def _direction_call(fn_, *a):
@@ -6990,6 +7017,70 @@ def api_runall_unabandon(body):
     return _ra_field_decision(body, lambda conn, job, fid, name, initials: names_store.unabandon(conn, job.base, abandonoffer.actor(name, initials), fid, reason))
 
 
+# --------------------------------------------------------------------------
+# Field selection (src/fieldremoval.py): a person removes fields from the import, with a reason each and a page sign-off. The writes are decisions only (the abandon decision and its
+# history); the scan sends GETs only. Nothing is deleted anywhere.
+# --------------------------------------------------------------------------
+def _fr_call(fn_, *a, **k):
+    try:
+        return _names(fn_, *a, **k)
+    except fieldremoval.RemovalError as e:
+        raise AppError(e.message, e.status)
+    except emergency.EmergencyError as e:
+        raise AppError(e.message, e.status)
+
+
+def _fr_write(body, write):
+    """A signed decision: name and initials needed, and refused while any job that reads the field decisions is going. `write(conn, base_id, actor)` makes the change."""
+    base = _names_base(body)
+    actor = abandonoffer.actor(*_ra_actor(body))
+    with _rajob_lock:
+        _ra_refuse_if_running()
+        for cur, what in ((EMJOB["current"], "A Git-R-Done job"), (LOADJOB["current"], "A Load a table step"), (RKJOB["current"], "A re-key step")):
+            if cur and cur.status == "running":
+                raise AppError("%s is going. Wait for it or cancel it before removing or restoring fields." % what, 409)
+        with db() as conn:
+            return _lt_out(_fr_call(write, conn, base, actor))
+
+
+def api_fieldselect_setup(q):
+    return _lt_out(_em_stage_setup({}, q))
+
+
+def api_fieldselect_overview(q):
+    base = _names_base(q)
+    with db() as conn:
+        return _lt_out(_fr_call(fieldremoval.overview, conn, base))
+
+
+def api_fieldselect_preview(body):
+    """What removing the ticked fields would do, those removed by proxy included. Nothing is written."""
+    base = _names_base(body)
+    with db() as conn:
+        return _lt_out(_fr_call(fieldremoval.preview, conn, base, body.get("items")))
+
+
+def api_fieldselect_remove(body):
+    return _fr_write(body, lambda conn, base, actor: fieldremoval.apply(conn, base, actor, body.get("items"), body.get("fingerprint")))
+
+
+def api_fieldselect_restore(body):
+    ids = body.get("field_ids")
+    if not isinstance(ids, list):
+        raise AppError("Tick at least one removed field to restore.")
+    return _fr_write(body, lambda conn, base, actor: fieldremoval.restore(conn, base, actor, ids, body.get("reason")))
+
+
+def api_fieldselect_scan(body):
+    """GETs only: which removed fields are still in the record types of the chosen stage, to be deleted by hand."""
+    base = _names_base(body)
+    stage = _em_stage(body)
+    ctx = _em_context(False, stage)
+    tr = _lt_call(tableload.transport, ctx)
+    with db() as conn:
+        return _lt_out(_fr_call(fieldremoval.scan, conn, base, stage, ctx.ws, tr))
+
+
 def _ra_job_view():
     job = RAJOB["current"]
     if not job:
@@ -7909,15 +8000,15 @@ HTML ="text/html; charset=utf-8"
 JS = "application/javascript; charset=utf-8"
 # Fixed list: a request path maps to one named file under web/ (pages/, js/, css/). Nothing from the request is ever joined into a file path.
 STATIC = {"/": ("pages/setup.html", HTML), "/setup": ("pages/setup.html", HTML),
-          "/stage1": ("pages/stage1.html", HTML), "/stage2": ("pages/stage2.html", HTML), "/stage3": ("pages/stage3.html", HTML), "/names": ("pages/names.html", HTML), "/datatypes": ("pages/datatypes.html", HTML), "/lookups": ("pages/lookups.html", HTML), "/postman": ("pages/postman.html", HTML), "/load": ("pages/load.html", HTML), "/loadtable": ("pages/loadtable.html", HTML), "/emergency": ("pages/emergency.html", HTML), "/runall": ("pages/runall.html", HTML), "/rekey": ("pages/rekey.html", HTML), "/reports": ("pages/reports.html", HTML), "/corefields": ("pages/corefields.html", HTML), "/extractcsv": ("pages/extractcsv.html", HTML),
+          "/stage1": ("pages/stage1.html", HTML), "/stage2": ("pages/stage2.html", HTML), "/stage3": ("pages/stage3.html", HTML), "/names": ("pages/names.html", HTML), "/datatypes": ("pages/datatypes.html", HTML), "/lookups": ("pages/lookups.html", HTML), "/postman": ("pages/postman.html", HTML), "/load": ("pages/load.html", HTML), "/loadtable": ("pages/loadtable.html", HTML), "/emergency": ("pages/emergency.html", HTML), "/runall": ("pages/runall.html", HTML), "/rekey": ("pages/rekey.html", HTML), "/fieldselect": ("pages/fieldselect.html", HTML), "/reports": ("pages/reports.html", HTML), "/corefields": ("pages/corefields.html", HTML), "/extractcsv": ("pages/extractcsv.html", HTML),
           "/log": ("pages/log.html", HTML),
           "/calcfields": ("pages/calcfields.html", HTML), "/calcfields.js": ("js/calcfields.js", JS),
           "/style.css": ("css/style.css", "text/css; charset=utf-8"),
           "/common.js": ("js/common.js", JS), "/setup.js": ("js/setup.js", JS),
-          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/prune.js": ("js/prune.js", JS), "/recalc.js": ("js/recalc.js", JS), "/runall.js": ("js/runall.js", JS), "/rekey.js": ("js/rekey.js", JS), "/reports.js": ("js/reports.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
+          "/stage1.js": ("js/stage1.js", JS), "/stage2.js": ("js/stage2.js", JS), "/stage3.js": ("js/stage3.js", JS), "/names.js": ("js/names.js", JS), "/datatypes.js": ("js/datatypes.js", JS), "/lookups.js": ("js/lookups.js", JS), "/postman.js": ("js/postman.js", JS), "/load.js": ("js/load.js", JS), "/loadtable.js": ("js/loadtable.js", JS), "/emergency.js": ("js/emergency.js", JS), "/prune.js": ("js/prune.js", JS), "/recalc.js": ("js/recalc.js", JS), "/runall.js": ("js/runall.js", JS), "/rekey.js": ("js/rekey.js", JS), "/fieldselect.js": ("js/fieldselect.js", JS), "/reports.js": ("js/reports.js", JS), "/corefields.js": ("js/corefields.js", JS), "/extractcsv.js": ("js/extractcsv.js", JS), "/editor-kit.js": ("js/editor-kit.js", JS), "/log.js": ("js/log.js", JS)}
 REDIRECTS = {"/index.html": "/"}  # the old single page; Setup is the home page now
 
-GET_ROUTES = {"/api/status": api_status, "/api/db/counts": api_db_counts, "/api/schema": api_schema_view,
+GET_ROUTES = {"/api/status": api_status, "/api/fieldselect/setup": api_fieldselect_setup, "/api/fieldselect/overview": api_fieldselect_overview, "/api/db/counts": api_db_counts, "/api/schema": api_schema_view,
               "/api/depgraph": api_depgraph_view, "/api/links/directions": api_link_directions, "/api/records/registry": api_records_registry, "/api/records/view": api_records_view, "/api/core/targets": api_core_targets, "/api/records/attachments": api_records_attachments, "/api/field-writers": api_field_writers, "/api/postman/guide": api_postman_guide, "/api/sandbox-plan": api_sandbox_plan, "/api/postman/collection.json": api_postman_collection, "/api/export/field_writers.csv": api_export_field_writers, "/api/profile/status": api_profile_status, "/api/loadtable/setup": api_loadtable_setup, "/api/loadtable/status": api_loadtable_status,
               "/api/profile/results": api_profile_results, "/api/extract/files": api_extract_files, "/api/calllog": api_calllog, "/api/runbook": api_runbook,
               "/api/report.html": api_report_html, "/api/report.mhtml": api_report_mhtml,
@@ -7947,7 +8038,7 @@ POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_creat
                "/api/calcfields/preflight": api_calcfields_preflight, "/api/calcfields/forms/upload": api_calcfields_forms_upload, "/api/calcfields/form/check": api_calcfields_form_check,
                "/api/calcfields/push": api_calcfields_push, "/api/calcfields/push/cancel": api_calcfields_push_cancel, "/api/calcfields/approve": api_calcfields_approve,
                "/api/corefields/scan": api_corefields_scan, "/api/corefields/create": api_corefields_create, "/api/corefields/reset": api_corefields_reset, "/api/corefields/cancel": api_corefields_cancel,
-               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/prune/recalc": api_prune_recalc, "/api/prune/recalc/save": api_prune_recalc_save, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/runall/abandon": api_runall_abandon, "/api/runall/unabandon": api_runall_unabandon, "/api/rekey/check": api_rekey_check, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
+               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/prune/recalc": api_prune_recalc, "/api/prune/recalc/save": api_prune_recalc_save, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/runall/abandon": api_runall_abandon, "/api/runall/unabandon": api_runall_unabandon, "/api/rekey/check": api_rekey_check, "/api/fieldselect/preview": api_fieldselect_preview, "/api/fieldselect/remove": api_fieldselect_remove, "/api/fieldselect/restore": api_fieldselect_restore, "/api/fieldselect/scan": api_fieldselect_scan, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
                "/api/forms/save": api_forms_save, "/api/forms/preview": api_forms_preview,
                "/api/automations/save": api_automations_save,
                "/api/names/preview": api_names_preview, "/api/datatypes/apply": api_datatypes_apply, "/api/lookups/assign": api_lookups_assign, "/api/lookups/unassign": api_lookups_unassign, "/api/lookups/rename": api_lookups_rename, "/api/lookups/delete": api_lookups_delete, "/api/datatypes/default": api_datatypes_default,

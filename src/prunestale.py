@@ -230,7 +230,7 @@ def _not_deletable(f, pid, primary, key):
 def _other_exclusion(src, fid, merged, scoped):
     """A reason the field is excluded another way than scope (abandoned, merged): such a field is listed read-only, never a candidate."""
     if src.get("abandoned"):
-        return "abandoned by a person on the Field names page"
+        return "removed from the import by a person (abandoned)"
     if fid in merged:
         return "merged into another field by a consolidation group"
     return ""
