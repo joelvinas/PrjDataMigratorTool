@@ -490,8 +490,8 @@ class PlanningTransport(object):
             return {"deleted": False, "status": e.status, "reason": str(e)}
         return {"deleted": True, "already_gone": False}
 
-    # ---- preparing a new record type: its default fields (Name, Description, Start Date, End Date, Status) clash with Airtable names. The owner confirmed in the Planning UI (19 November
-    #      2026) that once another field is the PRIMARY field, the defaults can be deleted. Routes from docs/WF_Planning_v2_API_simplified.yaml; not yet run against a real Workfront.
+    # ---- preparing a new record type: its fields are listed and AirtableRecordId is made primary. Planning's default fields are never deleted or renamed (a person's step).
+    #      Routes from docs/WF_Planning_v2_API_simplified.yaml.
     def list_fields(self, record_type_id):
         """Every field of the record type, as [{id, name, type}] in the order Planning lists them (all pages)."""
         if not record_type_id:
@@ -532,26 +532,6 @@ class PlanningTransport(object):
                 return {"deleted": True, "already_gone": True}
             return {"deleted": False, "status": e.status, "reason": lr.scrub(e)}
         return {"deleted": True, "already_gone": False}
-
-    def field_permissions(self, field_id):
-        """What THIS token may do with the field: GET /v2/permissions/fields/{id} -> {canView, canEdit, canDelete, canAdd} (only the flags that are booleans). Never raises: {} when it cannot be read.
-        Used to explain a refused delete (403 FORBIDDEN: not enough access for the API account)."""
-        try:
-            reply = self.http.request("GET", "/v2/permissions/fields/%s" % field_id)
-        except Exception:
-            return {}
-        return {k: reply[k] for k in ("canView", "canEdit", "canDelete", "canAdd") if isinstance(reply, dict) and isinstance(reply.get(k), bool)}
-
-    def rename_field(self, field_id, new_name):
-        """PATCH /v2/fields/{id} with only displayName (merge-patch: nothing else changes). Used when Planning refuses to delete a default field. Never raises for a refusal:
-        {"renamed": True} or {"renamed": False, "status", "reason"}. Not yet run against a real Workfront."""
-        if not field_id or not new_name:
-            raise ValueError("A field ID and a new name are needed.")
-        try:
-            self.http.request("PATCH", "/v2/fields/%s" % field_id, {"displayName": new_name})
-        except HttpError as e:
-            return {"renamed": False, "status": e.status, "reason": lr.scrub(e)}
-        return {"renamed": True}
 
     def list_record_ids(self, record_type_id, size=100):
         """(the first page's record IDs, total records in the record type). Only IDs are kept: the record values in the reply are dropped at once. GET /v2/record-types/{id}/records?page=0&size=N."""

@@ -180,10 +180,10 @@ by = {x["field_name"]: x for x in r["fields"]}
 posts = fk.field_posts()
 names = [p[2]["displayName"] for p in posts]
 fpost = {p[2]["displayName"]: p[2] for p in posts if p[2]["type"] == "formula"}
-check("Days is created as a real formula with formulaOptions", by["Days"]["outcome"] == "clean" and by["Days"]["final_type"] == "formula"
-      and fpost["Days"]["formulaOptions"] == {"formula": "DATEDIFF({Start Date},{End Date})", "returnType": "NUMBER"}, fpost.get("Days"))
+check("Days is created as a real formula with formulaOptions; it reads the CONFLICT- names, because the default Start Date and End Date fields stay", by["Days"]["outcome"] == "clean" and by["Days"]["final_type"] == "formula"
+      and fpost["Days"]["formulaOptions"] == {"formula": "DATEDIFF({CONFLICT-Start Date},{CONFLICT-End Date})", "returnType": "NUMBER"}, fpost.get("Days"))
 check("the formula uses the Planning names of the fields, in braces", fpost["Blank Check"]["formulaOptions"]["formula"] == 'IF(ISBLANK({Order Name}),"yes","no")' and fpost["Sum Percent"]["formulaOptions"]["formula"] == "({Qty}+{Price})*0.015", fpost)
-check("a formula is made after every ordinary field, and after the formula it reads", names.index("Days") < names.index("A Twice") and all(names.index(n) < names.index("Days") for n in ("Start Date", "End Date", "Order Name", "Qty", "Price"))
+check("a formula is made after every ordinary field, and after the formula it reads", names.index("Days") < names.index("A Twice") and all(names.index(n) < names.index("Days") for n in ("CONFLICT-Start Date", "CONFLICT-End Date", "Order Name", "Qty", "Price"))
       and fpost["A Twice"]["formulaOptions"]["formula"] == "{Days}*2", names)
 check("a formula over a multi-select is stored as PRE- text with the reason, and no formula was attempted for it", by["Tag Text"]["outcome"] == "pre-converted" and by["Tag Text"]["final_name"] == "PRE-Tag Text"
       and "multi-select" in by["Tag Text"]["reason"] and "Tag Text" not in fpost and by["Tag Text"]["attempt1"] == "not attempted", by["Tag Text"])
