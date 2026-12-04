@@ -7804,7 +7804,7 @@ def api_calcfields_push_cancel(_body=None):
 
 # --------------------------------------------------------------------------
 # Migration reports (/reports): what Git-R-Done put into one Planning stage's Workspace, from the database only (src/migrationreports.py). An overview page, and one zip
-# with the five Stage 1 ingestion files, the load order report (the same files the Stage 1 page downloads, made by the same functions), the four maps and the type mapping,
+# with the five Stage 1 ingestion files, the load order report (the same files the Stage 1 page downloads, made by the same functions), the four maps, the type mapping, the names and types export,
 # and, when the Workspace has Run everything runs, their runs and steps as CSV and the latest run's report (out/orchestrator/).
 # Nothing is sent to Workfront or Airtable; names, IDs, types and counts only, never a record value, and every text passes the secret filter.
 # --------------------------------------------------------------------------
@@ -7845,6 +7845,7 @@ def _mr_facts(q):
             raise AppError("No Git-R-Done record type is recorded for the Planning stage %s and Workspace %s. Pick one of the Workspaces listed on the page." % (stage or "(none)", ws or "(none)"))
         facts = migrationreports.collect(conn, stage, ws, names, emergency_out_dir())
         facts["recalc"] = _mr_recalc(conn, stage, ws, [b["base_id"] for b in facts["bases"]])
+        facts["names"] = _names(migrationreports.names_facts, conn, [b["base_id"] for b in facts["bases"]])
         return facts
 
 
@@ -7891,7 +7892,7 @@ def api_reports_bundle(q):
         return (folder + "/" + re.search(r'filename="([^"]+)"', heads["Content-Disposition"]).group(1), body)
     entries = [take("1_Ingestion", api_export_field_options, {}), take("1_Ingestion", api_export_tables, {}), take("1_Ingestion", api_export_views, {}),
                take("1_Ingestion", api_export_profile, {}), take("1_Ingestion", api_export_attachment_stats, {}),
-               take("2_Load_order", api_report_mhtml, {"mode": [mode]})] + migrationreports.map_files(facts, redact) + migrationreports.runall_files(facts, redact, runall_out_dir()) + migrationreports.recalc_files(facts, redact)
+               take("2_Load_order", api_report_mhtml, {"mode": [mode]})] + migrationreports.map_files(facts, redact) + migrationreports.names_files(facts, redact) + migrationreports.runall_files(facts, redact, runall_out_dir()) + migrationreports.recalc_files(facts, redact)
     notes = []
     for path, _data in entries:
         note = next((n for pat, n in migrationreports.FILE_NOTES if fnmatch.fnmatch(path, pat)), "")

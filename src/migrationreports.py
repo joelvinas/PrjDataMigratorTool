@@ -15,8 +15,11 @@ import os
 import re
 import zipfile
 
+import fieldnames_io as fio
+import fieldnames_store as fs
 import namedrefs as nr
 import recalcstore
+import scopecascade as sc
 from html import escape
 
 STAGE_ORDER = ("dev", "uat", "production")
@@ -53,6 +56,8 @@ FILE_NOTES = (
     ("3_Maps/record_record_map.csv", "Each Airtable record ID and the Planning record ID it became."),
     ("4_Field_types/field_type_mapping.csv", "Per field: the Airtable type, the default and planned Planning and Core types, and the Planning type used."),
     ("4_Field_types/field_type_summary.csv", "How many fields of each Airtable type became each Planning type."),
+    ("4_Field_types/names_and_types.csv", "The names and data types held for every field of every in-scope table, loaded or not (abandoned and consolidated fields "
+                                          "are left out), in the format of the Field names import."),
     ("5_Run_everything/run_everything_runs.csv", "Every Run everything run on this Workspace: who started it, how it ended, rounds, time and tables done."),
     ("5_Run_everything/run_everything_steps.csv", "Every step of those runs: table, step, round, phase, outcome class, time, calls, counts and error codes."),
     ("5_Run_everything/*_report.mhtml", "The report of the latest Run everything run (open it in Edge or Chrome)."),
@@ -403,6 +408,25 @@ def map_files(facts, redact=lambda t: t):
             ("4_Field_types/field_type_summary.csv", csv_bytes(TYPE_SUMMARY_COLUMNS, facts["type_summary"], redact))]
 
 
+def names_facts(conn, base_ids):
+    """The Field names export of every base of the Workspace: {"fields": [one review field list per base], "out": [the signed 'out' decisions, whose tables' fields the
+    export leaves out]}. A base with no stored field adds nothing."""
+    fields, out = [], []
+    for base in sorted(set(base_ids)):
+        try:
+            fields.append(fs.review(conn, base, gate=False)["fields"])      # no gate: the export must not be empty just because tables are not approved yet
+        except fs.StoreError as e:
+            if e.status != 404:
+                raise
+        out += [dict(d, base_id=base) for d in sorted(sc.out_decisions(conn, base).values(), key=lambda d: (d["table_name"].lower(), d["table_id"]))]
+    return {"fields": fields, "out": out}
+
+
+def names_files(facts, redact=lambda t: t):
+    """[(path inside the zip, bytes)] of the names and data types, byte for byte what the Field names page exports when the Workspace holds one base."""
+    return [("4_Field_types/names_and_types.csv", redact(fio.export_csv(*facts["names"]["fields"])).encode("utf-8"))]
+
+
 # ------------------------------------------------------------------ the overview (one self-contained HTML page)
 OVERVIEW_CSS = """
 .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:14px 0}
@@ -515,6 +539,17 @@ def overview_html(facts, css, generated_at, db_name="", files=(), redact=lambda 
     if facts["runs"] and facts["reports_found"] < facts["runs"]:
         h.append('<div class="box">The Git-R-Done field report of %d of %d table run(s) is not in <code>out/emergency</code>, so the Planning type of those fields is derived '
                  '(see the column <code>implemented_type_source</code>).</div>' % (facts["runs"] - facts["reports_found"], facts["runs"]))
+
+    nm = facts.get("names")
+    if nm is not None:
+        h.append("<h3>Names and data types</h3><p><code>4_Field_types/names_and_types.csv</code> holds the names and data types of every field of every in-scope table of these "
+                 "bases, loaded or not. A name is the approved one when there is one, otherwise the current candidate, which is not yet approved. Abandoned and "
+                 "consolidated fields are not in it.</p>")
+        if nm["out"]:
+            h.append("<p>Its fields do not include these tables, which are out of scope:</p>")
+            h.append(_table(["Base ID", "Table", "Set out by", "Decided at", "Reason given"],
+                            [[_td(_code(d["base_id"])), _td(_e(d["table_name"]) + "<br>" + _code(d["table_id"])), _td(_e(d["decided_by"])), _td(_e(d["decided_at"])),
+                              _td(_e(d["reason"]))] for d in nm["out"]]))
 
     h.append("<h2>4. Record to record (overview)</h2>")
     h.append("<p>Each Airtable record ID and the Planning record ID it became are in <code>3_Maps/record_record_map.csv</code>. Counts per table:</p>")

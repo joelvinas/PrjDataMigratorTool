@@ -78,8 +78,8 @@ try:
     names = z.namelist()
     want = ["00_Overview.html", "1_Ingestion/field-options_", "1_Ingestion/tables_", "1_Ingestion/views_", "1_Ingestion/Bases_Tables_Profile_", "1_Ingestion/attachment_stats_",
             "2_Load_order/load-order-report_", "3_Maps/base_workspace_map.csv", "3_Maps/table_recordtype_map.csv", "3_Maps/field_field_map.csv", "3_Maps/record_record_map.csv",
-            "4_Field_types/field_type_mapping.csv", "4_Field_types/field_type_summary.csv"]
-    check("the zip holds the overview, the five Stage 1 files, the load order report, the four maps and the type mapping, in that order",
+            "4_Field_types/field_type_mapping.csv", "4_Field_types/field_type_summary.csv", "4_Field_types/names_and_types.csv"]
+    check("the zip holds the overview, the five Stage 1 files, the load order report, the four maps, the type mapping and the names and types, in that order",
           len(names) == len(want) and all(n.startswith(w) for n, w in zip(names, want)), names)
     check("the Stage 1 files keep their usual formats", names[1].endswith(".csv") and names[4].endswith(".csv") and names[6].endswith(".mhtml")
           and z.read(names[6]).startswith(b"From: <Saved by") and b"multipart/related" in z.read(names[6])[:400], names)
@@ -115,6 +115,13 @@ try:
           and ty["fC1"]["planned_core_data_type"] != "", ty.get("fC1"))
     sm = rows(z, "4_Field_types/field_type_summary.csv")
     check("type summary: counts per Airtable type and Planning type", {"airtable_type": "singleLineText", "implemented_planning_type": "text", "result": "created", "fields": "2"} in sm, sm)
+
+    nt_bytes = z.read("4_Field_types/names_and_types.csv")
+    check("names and types: byte for byte the Field names page's export of the one base", nt_bytes == call("GET", "/api/names/export.csv?base_id=" + BASE, raw=True)[1])
+    nt = {r["field_id"] for r in rows(z, "4_Field_types/names_and_types.csv")}
+    check("names and types: fields of loaded and not yet loaded tables are there, those of the out-of-scope table are not", {"fC1", "fB1", "fA1", "fE1"} <= nt
+          and not any(i.startswith("fD") for i in nt), sorted(nt))
+    check("names and types: the overview names the out-of-scope table left out of the file", "which are out of scope" in ov and "tD" in ov[ov.find("which are out of scope"):ov.find("4. Record to record")])
 
     s2, data2, _h = call("GET", "/api/reports/bundle.zip?stage=dev&workspace_id=wsDev", raw=True)
     z2 = zipfile.ZipFile(io.BytesIO(data2))
