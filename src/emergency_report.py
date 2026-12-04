@@ -90,7 +90,8 @@ EXTRA_CSS = """
 .tablewin th{position:sticky;top:0;background:#eef1f8;z-index:2}
 .tablewin:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
 tr.o-clean td:first-child{border-left:5px solid #2e8b57}
-tr.o-pre-converted td:first-child{border-left:5px solid #d99a00}
+tr.o-pre-converted td:first-child{border-left:5px solid #2e8b57}
+tr.o-waiting td:first-child{border-left:5px solid #d99a00}
 tr.o-skipped td:first-child{border-left:5px solid #8a93a6}
 tr.o-failed td:first-child{border-left:5px solid #c0392b}
 details.sec{border:1px solid #d5d9e2;border-radius:6px;margin:10px 0;padding:6px 10px;background:#fff}
@@ -113,6 +114,22 @@ def out_of_scope_html(infos, redact=lambda t: t):
     return "".join(h)
 
 
+def polish_html(fields, redact=lambda t: t):
+    """The fields that are in Planning as PRE- text: a success for the load, and a person's job to finish before UAT / production. '' when there are none."""
+    rows = sorted((f for f in fields if f["outcome"] == "pre-converted"), key=lambda x: (x["field_name"].lower(), x["field_id"]))
+    if not rows:
+        return ""
+    h = ['<h2>To polish by hand before UAT / production (%d)</h2><p class="meta">These fields and their values are in Planning as PRE- text, so the load worked and running it again '
+         "changes nothing for them. A person finishes each one in Planning (the intended type or formula) before UAT / production.</p>" % len(rows)]
+    h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Fields to polish by hand"><table style="min-width:900px"><thead><tr><th>Airtable field</th><th>Airtable type</th>'
+             "<th>Name in Planning</th><th>Type in Planning</th><th>Why it is text</th></tr></thead><tbody>")
+    for f in rows:
+        h.append("<tr>%s</tr>" % "".join([_td("<strong>%s</strong><br><code>%s</code>" % (_e(f["field_name"]), _e(f["field_id"]))), _td(_e(f["airtable_type"])), _td(_e(f["final_name"])),
+                                           _td(_e(f["final_type"])), _td(nr.html(redact(f["reason"])), "wrap")]))
+    h.append("</tbody></table></div>")
+    return "".join(h)
+
+
 def fields_html(result, css, apilog_name=None, redact=lambda t: t):
     c = result["counts"]
     h = ['<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -122,8 +139,12 @@ def fields_html(result, css, apilog_name=None, redact=lambda t: t):
              "no record value is in this report.</p>" % (_e(result["table_name"]), _e(result["table_id"]), _e(result["base_id"]), _e(result["workspace_id"]), _e(result["stage"]),
                                                           _e(result["started_at"]), _e(result["finished_at"])))
     h.append("<h2>Summary</h2><ul>")
-    h.append("<li>Fields: %d in all. <strong>%d clean</strong> (the real Planning type worked), <strong>%d converted to PRE- text</strong>, <strong>%d skipped</strong>, "
-             "<strong class=\"%s\">%d failed</strong> (both attempts refused).</li>" % (c["fields_total"], c["clean"], c["pre-converted"], c["skipped"], "bad" if c["failed"] else "ok", c["failed"]))
+    h.append("<li>Fields: %d in all. <strong class=\"ok\">%d succeeded</strong> (%d clean: the real Planning type worked; %d converted to PRE- text), <strong>%d skipped</strong>, "
+             "<strong class=\"%s\">%d failed</strong> (both attempts refused).</li>" % (c["fields_total"], c["clean"] + c["pre-converted"], c["clean"], c["pre-converted"], c["skipped"],
+                                                                                 "bad" if c["failed"] else "ok", c["failed"]))
+    if c["pre-converted"]:
+        h.append("<li><strong>%d field(s) to polish by hand before UAT / production.</strong> Each is in Planning as PRE- text: a success for this stage, and no other run is needed "
+                 "for it. See the list below the fields.</li>" % c["pre-converted"])
     h.append("<li>Records: %d loaded in this run, %d already loaded by an earlier run, <strong class=\"%s\">%d failed</strong>; in the source: %s.</li>"
              % (c["records_loaded"], c["records_already_loaded"], "bad" if c["records_failed"] else "ok", c["records_failed"],
                 "unknown" if result["records"]["in_source"] is None else result["records"]["in_source"]))
@@ -182,6 +203,7 @@ def fields_html(result, css, apilog_name=None, redact=lambda t: t):
             _td("" if f["total_records"] is None else f["total_records"], "n"), _td(f["values_not_converted"] or "", "n"), _td(opts), _td(_e(f["definition"]), "wrap"), _td(ref),
             _td(nr.html(f["note"]), "wrap")]) + "</tr>")
     h.append("</tbody></table></div>")
+    h.append(polish_html(result["fields"], redact))
     h.append(out_of_scope_html(result.get("out_of_scope") or [], redact))
     held = result.get("held_back") or []
     if held:
@@ -291,7 +313,7 @@ def links_html(result, css, apilog_name=None, redact=lambda t: t):
         h.append("</ul>")
     h.append("<h2>Reference fields</h2>")
     h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Reference fields"><table style="min-width:900px"><thead><tr><th>Link field</th><th>Points to</th><th>Status</th><th>Planning field ID</th><th>Name sent</th><th>Why</th><th>Log</th></tr></thead><tbody>')
-    cls = {"created": "clean", "existing": "clean", "would_create": "clean", "waiting": "pre-converted", "blocked": "failed", "failed": "failed"}
+    cls = {"created": "clean", "existing": "clean", "would_create": "clean", "waiting": "waiting", "blocked": "failed", "failed": "failed"}
     for r in result["reference_fields"]:
         ref = log_ref(r["log_span"])
         if ref and apilog_name:

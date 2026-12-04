@@ -287,6 +287,12 @@ api_html = open(os.path.join(out, names["apilog"]), encoding="utf-8").read()
 csv_text = open(os.path.join(out, names["csv"]), encoding="utf-8").read()
 check("the field report has the summary, the scrolling window and a row per field with the outcome and both attempts", "tablewin" in fields_html and "Summary" in fields_html and fields_html.count("<tr class=\"o-") == 10
       and "INVALID_FIELD_TYPE" in fields_html and "PRE-Due Date" in fields_html and "Gadget Orders" in fields_html)
+polish = fields_html[fields_html.find("<h2>To polish by hand before UAT / production"):]
+polish = polish[:polish.find("</table>")]
+check("PRE- text counts as success: green rows, a succeeded total, and its own list to polish by hand",
+      "tr.o-pre-converted td:first-child{border-left:5px solid #2e8b57}" in fields_html and "%d succeeded" % (res["counts"]["clean"] + res["counts"]["pre-converted"]) in fields_html
+      and polish.count("<tr><td>") == res["counts"]["pre-converted"] > 0 and "PRE-Due Date" in polish and "Gadget Orders" not in polish, polish[:300])
+check("a field list with nothing converted has no polish section", er.polish_html([f for f in res["fields"] if f["outcome"] != "pre-converted"]) == "")
 check("a failed or converted field points at its log entries with a relative link into the API log report", ("see log entries" in fields_html or "log entries" in fields_html) and ('href="%s#e' % names["apilog"]) in fields_html)
 check("the API log report has three collapsed sections with call and failure counts, and no script", api_html.count("<details") >= 3 and "<details open" not in api_html and "<script" not in api_html.lower()
       and "Record type creation, 1 call, 0 failed" in api_html and "Field creation, " in api_html and "Records load, " in api_html, api_html[api_html.find("<details"):api_html.find("<details") + 300])
