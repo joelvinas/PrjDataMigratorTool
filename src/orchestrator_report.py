@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The report of one Run everything run (orchestrator.py): one MHTML file, out/orchestrator/<base>_<run id>_report.mhtml. Standard library only.
 
-Sections: the summary, the tables not done (the one most links of other tables wait on first) with their refused records, causes and the table to fix first, the timing by round and phase, the skipped steps, the
+Sections: the summary, the repair order drawn as a diagram (repairdiagram.py), the tables not done (the one most links of other tables wait on first) with their refused records, causes and the table to fix first, the timing by round and phase, the skipped steps, the
 step log (collapsed, no scripting) and the fields a person creates in Planning. Table and field names, counts, classes, error codes and durations only: never a record value, a
 token or a header (every text passes redact() on the way out). It does not repeat the Git-R-Done reports: it names the files each step wrote, so they can be opened beside it.
 Long grids sit in a scrolling window that takes keyboard focus. The caller supplies the MHTML wrapper and the stylesheet the other reports use, so the look is the same.
@@ -12,12 +12,17 @@ from html import escape
 
 import orchestrator as oc
 import namedrefs as nr
+import repairdiagram as rd
 import scopecascade as sc
 
 CLASS_NAME = {"needs_decision": "Needs a decision", "structural": "Structural (repeating cannot help)", "data": "Data (Planning refused a value or type)", "transient": "Transient (Planning was busy)",
               "partial": "Partial (some done, the rest waits)", "waiting": "Waiting (something it needs is not in Planning yet)", "cancelled": "Cancelled", "done": "Done", "skipped": "Skipped"}
 STATUS_NAME = {"converged": "converged: every table is done", "stopped_no_progress": "stopped: a round made no progress", "round_cap": "stopped at the round cap of %d rounds" % oc.ROUND_CAP,
                "cancelled": "cancelled by a person", "failed": "failed"}
+REPAIR_INTRO = ("Repair the tables on the left from the top. Those whose missing records hold up links in other tables come first, the most links per missing record first; the rest have "
+                "a problem of their own that no other table waits on. The arrows show where the waiting links are. Records load without waiting for other tables, so no repair has to "
+                "wait for another. Few records do not always mean little work: read what each repair is. Links that wait for another reason (an undecided direction, a refused "
+                "reference field) are not drawn as arrows; the table below gives every cause. Hover over a box or an arrow for the full names.")
 ACTION_NAME = {"run_table": "Go (record type, fields, records)", "run_links": "Links pass"}
 
 EXTRA_CSS = """
@@ -96,6 +101,11 @@ def report_html(result, css, redact=lambda t: t):
         h.append("<li>%d step(s) were already done with the same inputs and were not repeated.</li>" % len(r["unchanged"]))
     h.append("</ul>")
 
+    diagram = rd.svg(rd.model(r["tables"], r.get("waits") or [], oc.SEVERITY + ("cancelled",)), lambda t: redact("" if t is None else str(t)))
+    if diagram:
+        h.append("<h2>Repair order</h2>")
+        h.append("<p>%s</p>" % R(REPAIR_INTRO))
+        h.append('<div class="tablewin" tabindex="0" role="region" aria-label="Repair order diagram (scrollable: use the arrow keys)">%s</div>' % diagram)
     h.append("<h2>Tables not done</h2>")
     if not not_done:
         h.append('<p class="ok">None: every table is done.</p>')

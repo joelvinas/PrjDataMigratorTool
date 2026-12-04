@@ -316,6 +316,36 @@ chain = lambda w, s=(): bk.chain("a", w, set(s), str)
 check("the table to fix first is found by following the most links waited on, stops at a table with its own fix, and never goes round a circle",
       chain({"a": {"b": 1, "c": 5}, "c": {"d": 1}}) == ["c", "d"] and chain({"a": {"c": 5}, "c": {"d": 1}}, ["c"]) == ["c"] and chain({"a": {"b": 1}, "b": {"a": 9}}) == ["b"] and chain({}) == [])
 
+# ---- 6d. the repair order diagram: what to repair first, with arrows to the tables whose links are held up
+import repairdiagram as rd
+sev = oc.SEVERITY + ("cancelled",)
+check("the records waited for are counted once each and the waiting links kept per pair of tables, as IDs and counts",
+      bt["Hub"]["records_needed"] == 2 and sum(w["links"] for w in br["waits"]) == 5 and {w["target_table_id"] for w in br["waits"]} == {"tHub"}, (bt["Hub"], br["waits"]))
+m = rd.model(br["tables"], br["waits"], sev)
+check("Hub is repair 1 and its box counts the missing records, the links and the tables held up", [r["table_name"] for r in m["repairs"]] == ["Hub"] and (m["repairs"][0]["records"], m["repairs"][0]["links"], m["repairs"][0]["tables"]) == (2, 5, 3)
+      and m["repairs"][0]["action"] == rd.SHORT["data"], m["repairs"])
+check("the three tables that only wait are on the held-up side, with no repair number", [h["table_name"] for h in m["held"]] == ["Alpha", "Beta", "Gamma"] and not any(h["also"] for h in m["held"]) and sum(a["links"] for a in m["arrows"]) == 5, m["held"])
+bh = orp.report_html(br, "")
+check("the report draws the repair order before the tables not done, in a keyboard-focusable window, with no script",
+      "<h2>Repair order</h2>" in bh and bh.index("<h2>Repair order</h2>") < bh.index("<h2>Tables not done</h2>") and 'aria-label="Repair order diagram (scrollable: use the arrow keys)"><svg' in bh and "<script" not in bh.lower())
+check("the diagram holds no record value, record ID or token", all(x not in rd.svg(m) for x in (of.SECRET, of.TOKEN, "recH")))
+check("a finished run has no repair order", mr["status"] == "converged" and "<h2>Repair order</h2>" not in orp.report_html(mr, ""))
+T = lambda i, cls="data", fix=None, n=0, own="data", un=None: {"table_id": i, "table_name": i, "class": cls, "fix_table_id": fix or i, "records_needed": n, "own_key": own, "unblock_key": un, "refused": 0}
+W = lambda s, t, n: {"table_id": s, "target_table_id": t, "links": n}
+many = [T("tBig", n=280, un="data"), T("tFew", "needs_decision", n=3, own="direction", un="data"), T("tAlone"), T("tOnly", "waiting", fix="tFew", own="waiting"), T("tSaved", "done", n=1, own=None, un="extract")]
+mm = rd.model(many, [W("tOnly", "tFew", 412), W("tFew", "tBig", 350), W("tBig", "tFew", 0), W("tOnly", "tSaved", 1)], sev)
+check("the most links per missing record comes first; a table nothing waits on comes last; a table that only waits has no number",
+      [r["table_id"] for r in mm["repairs"]] == ["tFew", "tBig", "tSaved", "tAlone"] and [r["order"] for r in mm["repairs"]] == [1, 2, 3, 4], mm["repairs"])
+check("a repair with a second problem of its own names it, and a table on both sides says which repair it is",
+      mm["repairs"][0]["then"] == rd.SHORT["direction"] and mm["repairs"][1]["then"] is None and {h["table_id"]: h["also"] for h in mm["held"]} == {"tFew": 1, "tOnly": None}, (mm["repairs"], mm["held"]))
+loop = rd.model([T("tA", n=1, un="data"), T("tB", n=1, un="data")], [W("tA", "tB", 2), W("tB", "tA", 2)], sev)
+check("two tables waiting on each other are both repairs and both held up", [r["table_id"] for r in loop["repairs"]] == ["tA", "tB"] and len(loop["held"]) == 2 and len(loop["arrows"]) == 2)
+drawn = rd.svg(mm)
+check("the diagram is the same each time and says nothing when there is nothing to repair", drawn == rd.svg(rd.model(list(reversed(many)), [W("tOnly", "tSaved", 1), W("tFew", "tBig", 350), W("tOnly", "tFew", 412)], sev)) and rd.svg(rd.model([], [], sev)) == "")
+odd = rd.svg(rd.model([dict(T("tX"), table_name='<b>&"' + "n" * 60)], [], sev))
+check("names are escaped and long ones clipped in the box, whole in the hover text", "<b>" not in odd and "&lt;b&gt;&amp;" in odd and "…" in odd and "n" * 60 in odd)
+check("every fix key of Run everything has a few words for its box", set(rd.SHORT) == set(oc.FIX))
+
 # ---- 7. Plan sends nothing and writes nothing
 counts = [q(hard_db, "select count(*) from %s" % t)[0][0] for t in oc.LOG_TABLES]
 nreq = len(hfk.reqs)
