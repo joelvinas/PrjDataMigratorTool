@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Field selection - Migration Control Plane</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body data-page="fieldselect">
+<header class="topbar">
+  <h1>Airtable &rarr; Workfront Planning: migration control plane</h1>
+  <div class="badges">
+    <span id="tokenBadge" class="badge">Token: checking...</span>
+    <span id="dbBadge" class="badge">Database: not connected</span>
+  </div>
+</header>
+<div class="shell">
+<nav id="sidenav" class="sidenav" aria-label="Pages"></nav>
+<div class="content">
+<div id="setupBanner" class="banner error" hidden></div>
+<div id="globalError" class="banner error" hidden></div>
+<div id="dbNotice" class="banner warn" hidden>No database is connected. <a href="/setup">Connect one on Setup</a> first; this page needs it.</div>
+<main>
+<section class="card context" id="ctxCard">
+  <h2>Field selection</h2>
+  <p class="hint">Remove fields from the import. Every removed field needs a reason, and your name and initials below sign off everything you do on this page. A removed field is not created in Planning, not loaded and not linked, in every stage and in the load plan. A two-way link with one side removed becomes a one-way link. <strong>Nothing is deleted, in Airtable or in Planning</strong>: a field already created in Planning is listed for you to delete by hand.</p>
+  <div class="formgrid">
+    <label for="baseId">Base ID</label>
+    <div class="combo" id="baseCombo">
+      <input id="baseId" type="text" role="combobox" aria-expanded="false" aria-controls="baseMenu" placeholder="Choose a base or type an ID (appXXXXXXXXXXXXXX)" autocomplete="off">
+      <button id="baseToggle" type="button" aria-label="Show bases from config.json">&#9662;</button>
+      <ul id="baseMenu" class="combo-menu" role="listbox" hidden></ul>
+    </div>
+    <label for="actorName">Your name</label>
+    <div class="cell"><input id="actorName" type="text" maxlength="60" autocomplete="off"></div>
+    <label for="actorInitials">Your initials</label>
+    <div class="cell"><input id="actorInitials" type="text" maxlength="8" autocomplete="off"></div>
+  </div>
+  <div id="pageMessage" class="msg" aria-live="polite"></div>
+</section>
+
+<section class="card" id="tablesCard" hidden>
+  <h2>In-scope tables</h2>
+  <p class="hint">Open a table, tick the fields to remove and give each one a reason. Then review: you see everything the choice affects before anything is recorded.</p>
+  <div class="row">
+    <label for="sharedReason">One reason for several fields</label>
+    <input id="sharedReason" type="text" class="wide" maxlength="400" autocomplete="off">
+    <button id="btnShared" type="button">Copy it to the ticked fields that have no reason</button>
+  </div>
+  <div id="tableList"></div>
+  <div class="row"><button id="btnReview" type="button" class="primary" disabled>Review the removal</button> <span id="pickCount" class="hint" aria-live="polite"></span></div>
+  <div id="removeMsg" class="msg" aria-live="polite"></div>
+</section>
+
+<section class="card" id="reviewCard" hidden>
+  <h2>Last chance to back out</h2>
+  <div id="reviewBody"></div>
+  <div class="row">
+    <button id="btnBackOut" type="button">Back out (change nothing)</button>
+    <button id="btnConfirm" type="button" class="primary">Remove these fields</button>
+  </div>
+  <div id="reviewMsg" class="msg" aria-live="polite"></div>
+</section>
+
+<section class="card" id="removedCard" hidden>
+  <h2>Removed fields</h2>
+  <div id="strandedBox"></div>
+  <div id="convertedBox"></div>
+  <div class="tablewin" id="removedWin"><table id="removedGrid" class="grid compact">
+    <thead><tr><th>Restore</th><th data-sort="text">Table</th><th data-sort="text">Field</th><th data-sort="text">Removed by</th><th data-sort="text">When (UTC)</th><th>Reason</th></tr></thead><tbody></tbody>
+  </table></div>
+  <div class="row">
+    <label for="restoreReason">Why restore</label>
+    <input id="restoreReason" type="text" class="wide" maxlength="500" autocomplete="off">
+    <button id="btnRestore" type="button" disabled>Restore the ticked fields</button>
+  </div>
+  <div id="restoreMsg" class="msg" aria-live="polite"></div>
+</section>
+
+<section class="card" id="scanCard" hidden>
+  <h2>Delete by hand in Planning</h2>
+  <p class="hint">Reads the record types of the chosen stage's Workspace and lists the removed fields that are still there. It changes nothing: delete them yourself in Planning. The reason each one was removed is shown beside it.</p>
+  <div class="row">
+    <label for="stageSel">Planning stage</label>
+    <select id="stageSel"><option value="">(none defined)</option></select>
+    <span>Workspace ID <output id="wsId" class="wsid" aria-live="polite">(not read yet)</output></span>
+    <button id="btnScan" type="button">Check the record types (reads Planning, changes nothing)</button>
+  </div>
+  <div id="scanMsg" class="msg" aria-live="polite"></div>
+  <div class="tablewin" id="scanWin" hidden><table id="scanGrid" class="grid compact">
+    <thead><tr><th data-sort="text">Table</th><th data-sort="text">Field</th><th data-sort="text">In Planning as</th><th data-sort="text">What to do</th><th data-sort="text">Removed by</th><th>Reason</th></tr></thead><tbody></tbody>
+  </table></div>
+</section>
+
+<section class="card" id="outCard" hidden>
+  <h2>Tables out of scope</h2>
+  <p class="hint">Their fields are not imported, so they are not listed above.</p>
+  <ul id="outList"></ul>
+</section>
+</main>
+</div>
+</div>
+<script src="/common.js"></script>
+<script src="/fieldselect.js"></script>
+</body>
+</html>

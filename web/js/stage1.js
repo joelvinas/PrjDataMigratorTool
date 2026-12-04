@@ -262,6 +262,9 @@ function renderLinkDirections(r) {
   const outs = r.out_of_scope_links || [];
   if (outs.length) sum.appendChild(note("warn", outs.length + " link field(s) point at a table a person set out of scope. They have no direction to decide and are not listed below: they are out of scope by proxy, never created and never set. Bring the table back into scope (Field names page, table names) to undo it.",
     outs.map((o) => refText(o.field_name, o.field_id) + " in " + refText(o.table_name, o.table_id) + " links to " + refText(o.linked_table_name, o.linked_table_id) + ": " + o.decision)));
+  const gone = r.removed_links || [];
+  if (gone.length) sum.appendChild(note("info", gone.length + " link field(s) were removed on the Field selection page. They order nothing and are never set; the other side of a two-way pair is now a one-way link with no direction to decide.",
+    gone.map((o) => refText(o.field_name, o.field_id) + " in " + refText(o.table_name) + (o.one_way_field_id ? ": " + refText(o.one_way_field_name, o.one_way_field_id) + " in " + refText(o.one_way_table_name) + " stays, one-way" : "") + ". " + o.decision)));
   const c = r.counts;
   if (!c.pairs) { sum.appendChild(note("info", "No link pairs between in-scope tables yet. Ingest the schema, then click \"Detect link pairs\".")); tbl.hidden = true; return; }
   const caps = $("linkCaps"); clear(caps);
