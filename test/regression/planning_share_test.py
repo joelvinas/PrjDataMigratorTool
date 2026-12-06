@@ -41,7 +41,7 @@ check("a blank section name is refused", "section_name" in (problem(share_with=S
 check("a key Planning would ignore is refused (a wrong body looks like success)", "permissionSettings" in (problem(share_with=[dict(SHARE[0], permissionSettings={})], section_name="S") or ""))
 check("the example config's placeholders are refused until edited", "subjectId" in (problem(share_with=[dict(SHARE[0], subjectId="PASTE_USER_ID_HERE")], section_name="S") or ""))
 check("no error message carries the token", TOKEN not in (problem(share_with=[], section_name="S") or ""))
-ex = json.load(open(os.path.join(ROOT, "config.example.json"), encoding="utf-8"))["workfront"]["planning"]["dev"]
+ex = json.load(open(os.path.join(ROOT, "config.example.json"), encoding="utf-8"))["workfront"]["planning"]["prod"]["workspaces"]["dev"]
 check("config.example.json shows share_with and section_name", set(ex["share_with"][0]) == {"subjectId", "subjectType", "role"} and "section_name" in ex)
 
 # ------------------------------------------------------------------ a stateful fake Workfront
