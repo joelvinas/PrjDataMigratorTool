@@ -116,8 +116,20 @@ class Http(object):
         # `record_full` True adds the whole (cleaned, at most MAX_BODY characters) text of a refused reply to its recorder entry as `response_text`, for a report that must show
         # what Workfront said. Off by default, so every other report is unchanged.
         self.record_full = False
+        # `capture` (serverresponses.Capture) is given EVERY reply of request() with its text and the body that was sent, and keeps the failed ones in memory for the server
+        # responses report: the one place Planning's own words are shown. It is never the recorder, so nothing logged or stored changes.
+        self.capture = None
 
-    def _record(self, method, path, status, t0, headers=None, request_id=None, error=None, raw=None):
+    def _record(self, method, path, status, t0, headers=None, request_id=None, error=None, raw=None, sent=None):
+        if self.capture is not None:
+            get = (lambda k: headers.get(k)) if headers is not None and hasattr(headers, "get") else (lambda k: None)
+            body, readable = read_text(raw, headers) if raw is not None else ("", True)
+            if not readable:
+                body = error or "(the reply could not be read as text)"
+            elif raw is None:
+                body = error or ""
+            self.capture(method, path, status, lc.redact(lr.scrub(body, MAX_BODY), self.secrets), sent,
+                         request_id=request_id or next((get(h) for h in _REQUEST_ID_HEADERS if get(h)), None), content_type=get("Content-Type"), error=error)
         if self.recorder is None:
             return
         rid = request_id
@@ -132,7 +144,7 @@ class Http(object):
             text = self.clean(error) if self.record_text else ("(text withheld: it may echo a record value)" if status else self.clean(error))
         entry = {"method": method, "path": path, "status": status, "duration_ms": int((time.monotonic() - t0) * 1000), "request_id": str(rid)[:80] if rid else None,
                  "error_code": code, "error_text": text}
-        if self.record_full and raw is not None and status:
+        if self.record_full and error and raw is not None and status:
             entry["response_text"] = lc.redact(lr.scrub(read_text(raw, headers)[0], MAX_BODY), self.secrets)
         self.recorder(entry)
 
@@ -161,27 +173,27 @@ class Http(object):
                 status, raw = e.code, e.read()
                 if 300 <= status < 400:
                     err = "The server answered with a redirect (%d), which is not followed so the credentials stay with the configured address." % status
-                    self._record(method, path, status, t0, e.headers, error=err, raw=raw)
+                    self._record(method, path, status, t0, e.headers, error=err, raw=raw, sent=body)
                     raise HttpError(err, status)
                 if status not in RETRY_STATUS:
                     err = self._failure(status, raw, e.headers)
-                    self._record(method, path, status, t0, e.headers, error=err, raw=raw)
+                    self._record(method, path, status, t0, e.headers, error=err, raw=raw, sent=body)
                     raise HttpError(err, status)
                 last = HttpError(self._failure(status, raw, e.headers), status)
-                self._record(method, path, status, t0, e.headers, error=str(last), raw=raw)
+                self._record(method, path, status, t0, e.headers, error=str(last), raw=raw, sent=body)
             except (urllib.error.URLError, OSError) as e:
                 last = HttpError(self.clean("Could not reach the server: %s" % getattr(e, "reason", e)), None)
-                self._record(method, path, None, t0, error=str(last))
+                self._record(method, path, None, t0, error=str(last), sent=body)
             else:
                 if not raw.strip():
-                    self._record(method, path, status, t0, heads)
+                    self._record(method, path, status, t0, heads, raw=raw, sent=body)
                     return None
                 try:
                     parsed = json.loads(read_text(raw, heads)[0])
                 except ValueError:
-                    self._record(method, path, status, t0, heads, error="The server's answer (HTTP %d) was not JSON." % status, raw=raw)
+                    self._record(method, path, status, t0, heads, error="The server's answer (HTTP %d) was not JSON." % status, raw=raw, sent=body)
                     raise HttpError("The server's answer (HTTP %d) was not JSON." % status, status)
-                self._record(method, path, status, t0, heads, request_id=(parsed.get("requestId") if isinstance(parsed, dict) else None))
+                self._record(method, path, status, t0, heads, request_id=(parsed.get("requestId") if isinstance(parsed, dict) else None), raw=raw, sent=body)
                 return parsed
             if attempt < len(WAITS):
                 self.sleep(WAITS[attempt])

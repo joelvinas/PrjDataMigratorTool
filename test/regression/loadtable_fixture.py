@@ -20,6 +20,7 @@ class Fake(object):
         self.workspaces = {"wsDev": "Rehearsal Workspace", "wsProd": "Live Workspace"}      # a Workspace ID that is not here answers 404
         self.rtfields, self.primary = {}, {}                                                 # record type -> its fields (the five defaults Planning adds, then the created ones); its primary field ID
         self.rt_refuse, self.rt_deleted = None, []                                          # a record type DELETE answers this status (e.g. 403) while it is set; the IDs it deleted
+        self.poison = None                                                                   # a record create or update whose values hold this text is refused, echoing it
         self.field_delete_delay = 0.0                                                        # seconds a field DELETE waits before it is answered (outside the lock)
     def handle(self, m, path, body, auth):
         if m == "DELETE" and "/v2/fields/" in path and self.field_delete_delay:
@@ -61,7 +62,10 @@ class Fake(object):
                 self.primary[u.rsplit("/", 1)[-1]] = body["primaryFieldId"]; return 200, {}
             if m == "POST" and u.endswith("/records/bulk"):
                 rt, out = u.split("/record-types/")[1].split("/")[0], []
-                for i, _ in enumerate(body):
+                for i, one in enumerate(body):
+                    if self.poison and self.poison in json.dumps(one):
+                        out.append({"requestIndex": i, "status": "error", "error": {"code": "INVALID_DATA", "message": "bad " + json.dumps(one)}})
+                        continue
                     self.r += 1; rid = "REC%04d" % self.r; self.store.setdefault(rt, []).append(rid); out.append({"requestIndex": i, "id": rid})
                 delay = self.delay
             elif m == "GET" and "/record-types/" in u and u.endswith("/records"):
@@ -75,9 +79,12 @@ class Fake(object):
                 rt = u.split("/record-types/")[1].split("/")[0]; res = []
                 for i, rid in enumerate(body["ids"]): self.store[rt].remove(rid); res.append({"requestIndex": i, "id": rid, "status": "success"})
                 return 200, {"status": "success", "total": len(res), "results": res}
-            elif m == "PATCH" and "/v2/records/" in u: return 200, {}
+            elif m == "PATCH" and "/v2/records/" in u:
+                if self.poison and self.poison in json.dumps(body): return 400, {"code": "INVALID_DATA", "message": "bad " + json.dumps(body)}
+                return 200, {}
             else: return 404, {}
         time.sleep(delay)                                           # only the bulk create is slowed, outside the lock
+        if any("error" in r for r in out): return 207, {"status": "partial", "total": len(out), "results": out}
         return 201, {"status": "success", "total": len(out), "results": out}
     def posts(self, tail): return [x for x in self.reqs if x[0] == "POST" and x[1].split("?")[0].endswith(tail)]
     def made(self, name): return [x for x in self.reqs if x[0] == "POST" and x[2] and isinstance(x[2], dict) and x[2].get("displayName") == name]

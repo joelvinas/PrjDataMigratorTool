@@ -200,6 +200,29 @@
   </div>
 </section>
 
+<section class="card" id="diagCard" hidden>
+  <h2>Failed records: find out why</h2>
+  <p class="hint">The records the last Go of this table could not load (kept until the server restarts; run Go again to rebuild the list). Pick one. <strong>Send this record alone</strong> sends it by itself with all its fields. <strong>Add one field at a time</strong> creates it with only AirtableRecordId, then sets each field in turn and names every field Planning refuses; the record stays in Planning with those fields empty and is marked as loaded. Nothing is deleted: use Flush records or Reset table to start the table over. A record that may already exist in Planning cannot be picked. Dev and uat only. Setting an ordinary field by update is not yet proven in Planning. When Planning refuses something in a Go or here, a <strong>server responses report</strong> gives its answer word for word. That report can contain record values; it is written once and cannot be made again.</p>
+  <div class="formgrid">
+    <label for="diagName">Your name</label><div class="cell"><input id="diagName" type="text" maxlength="80" autocomplete="name"></div>
+    <label for="diagInitials">Your initials</label><div class="cell"><input id="diagInitials" type="text" maxlength="10"></div>
+    <label for="diagSel">Failed record</label><div class="cell"><select id="diagSel"></select></div>
+    <span></span>
+    <div class="cell">
+      <button id="btnDiagAlone" type="button" disabled>Send this record alone</button>
+      <button id="btnDiagFields" type="button" disabled>Add one field at a time</button>
+    </div>
+  </div>
+  <div class="tablewin" id="diagListWin"><table id="diagListGrid" class="grid compact">
+    <thead><tr><th>Airtable record ID</th><th>Status</th><th>Reason or last result</th></tr></thead><tbody></tbody>
+  </table></div>
+  <div id="diagMsg" class="msg" aria-live="polite"></div>
+  <p id="diagFiles" class="hint"></p>
+  <div class="tablewin" id="diagFieldWin" hidden><table id="diagFieldGrid" class="grid compact">
+    <thead><tr><th>Field</th><th>Planning type</th><th>Outcome</th><th>Detail</th></tr></thead><tbody></tbody>
+  </table></div>
+</section>
+
 <section class="card" id="resultCard" hidden aria-live="polite">
   <h2>Result</h2>
   <div id="resultMsg" class="msg"></div>

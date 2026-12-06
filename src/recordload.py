@@ -291,6 +291,7 @@ def _send_batch(tr, sendable, row):
         for _u, rid, _b in sendable:
             row["failed"] += 1
             row["may_exist"] = row.get("may_exist", 0) + 1
+            row.setdefault("may_exist_ids", []).append(rid)
             row["failures"].append((rid, lr.scrub(e)))
         return
     except Exception as e:
@@ -311,6 +312,7 @@ def _send_batch(tr, sendable, row):
             row["failed"] += 1
             if not why.startswith("Planning refused"):             # not a refusal: no usable answer, so the record may exist
                 row["may_exist"] = row.get("may_exist", 0) + 1
+                row.setdefault("may_exist_ids", []).append(rid)
             row["failures"].append((rid, why))
 
 

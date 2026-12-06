@@ -137,6 +137,27 @@ try:
         check("Go builds the table again after the reset", pg.is_visible("#resultCard"))
         pg.click("#btnReset"); pg.wait_for_function("document.getElementById('resetMsg').textContent.includes('Record type deleted')")
         check("when Workfront deletes the record type the page says the IDs were forgotten and hides the old result", "Forgot" in pg.inner_text("#resetMsg") and pg.is_hidden("#resultCard") and not pg.is_visible("#forgetRow") and len(fake.rt_deleted) == 1, pg.inner_text("#resetMsg"))
+        # ---- failed records: the card after a Go with a refused record, the two buttons, the field results
+        fake.poison = "note 2"
+        pg.click("#btnGo")
+        pg.wait_for_function("!document.getElementById('diagCard').hidden", timeout=30000)
+        check("a failed record opens the card, and the buttons wait for a name and initials", "recC2" in pg.inner_text("#diagListGrid") and pg.input_value("#diagSel") == "recC2" and pg.is_disabled("#btnDiagAlone") and pg.is_disabled("#btnDiagFields"), pg.inner_text("#diagCard"))
+        pg.wait_for_function("document.getElementById('files').textContent.includes('server responses report')", timeout=30000)
+        check("the Go links the server responses report and warns that it is sensitive", "sensitive" in pg.inner_text("#files") and "SECRETVALUE" not in pg.content(), pg.inner_text("#files"))
+        pg.fill("#diagName", "Pat Example"); pg.fill("#diagInitials", "PE")
+        answer["accept"] = False; dialogs.clear(); n_d = len(fake.reqs)
+        pg.click("#btnDiagAlone"); pg.wait_for_timeout(400)
+        check("sending alone asks first, names the record, and Cancel sends nothing", len(dialogs) == 1 and "recC2" in dialogs[0] and "wsDev" in dialogs[0] and len(fake.reqs) == n_d, dialogs)
+        answer["accept"] = True
+        pg.click("#btnDiagAlone")
+        pg.wait_for_function("document.getElementById('diagMsg').textContent.includes('sent alone')", timeout=30000)
+        check("the refusal of the record sent alone is shown with its code", "INVALID_DATA" in pg.inner_text("#diagMsg") and pg.is_enabled("#btnDiagFields"), pg.inner_text("#diagMsg"))
+        pg.click("#btnDiagFields")
+        pg.wait_for_function("!document.getElementById('diagFieldWin').hidden", timeout=30000)
+        check("one field at a time names the refused field, links the report, and the record can no longer be picked", "Note Text" in pg.inner_text("#diagFieldGrid") and "refused" in pg.inner_text("#diagFieldGrid")
+              and pg.locator("#diagFiles a").count() == 2 and pg.input_value("#diagSel") == "" and pg.is_disabled("#btnDiagFields"), pg.inner_text("#diagCard"))
+        check("no token and no record value on the page after diagnosing", TOKEN not in pg.content() and "SECRETVALUE" not in pg.content())
+        fake.poison = None
         wins = pg.eval_on_selector_all(".tablewin", "ws => ws.map(w => w.tabIndex)")
         check("every scrolling window takes keyboard focus", wins and all(t >= 0 for t in wins), wins)
         check("no script error on the page", errors == [], errors)

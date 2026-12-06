@@ -62,6 +62,8 @@ import workfronthttp
 import emergency
 import emergency_links
 import emergency_report
+import recorddiagnose
+import serverresponses
 import prunestale
 import prunestale_report
 import recalcflag
@@ -6218,6 +6220,7 @@ class EmergencyJob:
         self.base, self.table_id, self.ws, self.db_path, self.kind, self.send = base, table_id, ws, db_path, kind, send
         self.stage, self.production_phrase = stage, production_phrase          # the phrase is the typed confirmation, not a secret
         self.status, self.error, self.result, self.progress, self.files = "running", None, None, {}, None
+        self.responses, self.responses_problem = None, None          # the server responses report of this job, written as it ends (serverresponses.py)
         self.started_at, self.finished_at = utc_now(), None
         self.cancel = threading.Event()
 
@@ -6227,6 +6230,7 @@ class EmergencyJob:
 
 EMJOB = {"current": None}
 _emjob_lock = threading.Lock()
+DIAG = {}          # (base, table, stage, Workspace) -> what the last Go run of that table left for diagnosing its failed records (recorddiagnose.py); in memory only
 
 
 def _em_fetch_doc(job):
@@ -6268,14 +6272,21 @@ def _run_links_job(job, ctx, tr, secrets):
 
 def _run_emergency_job(job):
     secrets = _lt_secrets()
+    capture, about = None, {"key": None, "names": {}, "record": None}
     try:
         ctx = _em_context(job.send, job.stage, job.production_phrase, delete=job.kind == "flush")
         tr = tableload.transport(ctx)
+        if job.kind in ("run", "diagnose") and ctx.stage in serverresponses.ALLOWED_STAGES:
+            capture = serverresponses.Capture(utc_now)          # failed replies, word for word, in memory until this job ends
+            tr.http.capture = capture
         if job.kind == "links":
             _run_links_job(job, ctx, tr, secrets)
             return
         if job.kind == "prune":
             _run_prune_job(job, ctx, tr, secrets)
+            return
+        if job.kind == "diagnose":
+            _run_diagnose_job(job, ctx, tr, secrets, about)
             return
         if job.kind == "flush":
             with db(job.db_path) as conn:
@@ -6290,9 +6301,17 @@ def _run_emergency_job(job):
         base_name = next((b.get("name") for b in cfg["bases"] if b.get("baseId") == job.base), "") or ""
         calls = emergency.CallLog()
         tr.http.recorder = calls
+        keep = {}
+        DIAG.pop((job.base, job.table_id, ctx.stage, ctx.ws), None)
         with db(job.db_path) as conn:
-            res = emergency.run_table(conn, job.base, job.table_id, ctx, tr, extract_dir(), calls, fetch_doc=_em_fetch_doc(job), progress=job.set_progress, should_stop=job.cancel.is_set)
+            res = emergency.run_table(conn, job.base, job.table_id, ctx, tr, extract_dir(), calls, fetch_doc=_em_fetch_doc(job), progress=job.set_progress, should_stop=job.cancel.is_set, keep=keep)
+            if keep:
+                DIAG[(job.base, job.table_id, ctx.stage, ctx.ws)] = keep
             res["workspace_name"], res["base_name"] = ws_name, base_name
+            about.update(key=(res.get("prepare") or {}).get("field_id"),
+                         names={f["planning_field_id"]: f.get("final_name") or f.get("field_name") for f in res["fields"] if f.get("planning_field_id")})
+            if about["key"]:
+                about["names"][about["key"]] = emergency.PK_NAME
             airtable_rows = []
             if res.get("reread"):
                 airtable_rows = [dict(r) for r in conn.execute("SELECT * FROM api_call_log WHERE purpose='emergency_reread' AND base_id=? AND table_id=? AND timestamp>=? ORDER BY call_id",
@@ -6304,7 +6323,7 @@ def _run_emergency_job(job):
         slim["files"] = job.files
         job.result = _lt_out(slim)
         job.status = "cancelled" if res.get("cancelled") else "done"
-    except (AppError, emergency.EmergencyError, loadreset.ResetError) as e:
+    except (AppError, emergency.EmergencyError, loadreset.ResetError, recorddiagnose.DiagnoseError, recordmap.RecordMapError) as e:
         job.status, job.error = "failed", loadconfig.redact(getattr(e, "message", str(e)), secrets)
     except Cancelled:
         job.status = "cancelled"
@@ -6312,7 +6331,31 @@ def _run_emergency_job(job):
         job.status, job.error = "failed", "Unexpected error: " + loadconfig.redact(loadrun.scrub(e), secrets)
         print(loadconfig.redact(scrub(traceback.format_exc()), secrets), file=sys.stderr)
     finally:
-        job.finished_at = utc_now()
+        try:
+            if capture is not None:
+                _em_write_responses(job, capture, about, secrets)
+        finally:
+            job.finished_at = utc_now()
+
+
+def _em_write_responses(job, capture, about, secrets):
+    """The server responses report of one job, written once as the job ends (also after a failure or a cancel) and never again: the replies are only in memory. The status
+    answer says "running" until finished_at is set, so the page never sees a finished job before its report is there."""
+    head = {"title": "Git-R-Done failed record diagnosis" if job.kind == "diagnose" else "Git-R-Done", "base_id": job.base, "table_id": job.table_id,
+            "table_name": job.table_id, "stage": job.stage, "workspace_id": job.ws, "started_at": job.started_at}
+    try:
+        with db(job.db_path) as conn:
+            row = conn.execute("SELECT table_name FROM airtable_tables WHERE base_id=? AND table_id=?", (job.base, job.table_id)).fetchone()
+        head["table_name"] = row[0] if row else job.table_id
+        name = serverresponses.write(capture, emergency_out_dir(), head, about["key"], about["names"], about["record"], to_mhtml, REPORT_CSS, emergency_report.EXTRA_CSS,
+                                     lambda t: scrub(loadconfig.redact(t, secrets)))
+    except Exception as e:                      # the job's own outcome stands; say that this report is missing
+        job.responses_problem = "The server responses report could not be written (%s)." % type(e).__name__
+        name = None
+    if name:
+        job.responses = name
+    if job.error and job.responses:
+        job.error += " What the server answered is in out/emergency/%s." % job.responses
 
 
 def api_emergency_start(body):
@@ -6407,7 +6450,8 @@ def api_emergency_status(_q=None):
     job = EMJOB["current"]
     if not job:
         return {"job": None}
-    return _lt_out({"job": {"id": job.id, "kind": job.kind, "dry_run": not job.send, "base_id": job.base, "table_id": job.table_id, "stage": job.stage, "workspace_id": job.ws, "status": job.status, "error": job.error, "started_at": job.started_at,
+    return _lt_out({"job": {"id": job.id, "kind": job.kind, "dry_run": not job.send, "base_id": job.base, "table_id": job.table_id, "stage": job.stage, "workspace_id": job.ws, "status": job.status if job.finished_at else "running", "error": job.error,
+                            "responses_file": job.responses, "responses_problem": job.responses_problem, "started_at": job.started_at,
                             "finished_at": job.finished_at, "progress": job.progress, "result": job.result}})
 
 
@@ -6482,6 +6526,91 @@ def api_emergency_forget(body):
         res = _lt_call(tablereset.forget_only, conn, base, table, ctx.stage, ctx.ws)
     res.update(workspace_id=ctx.ws, stage=ctx.stage)
     return _lt_out(res)
+
+
+def api_emergency_failures(q):
+    """The records the last Go run of one table (this session) could not load, for the two diagnosis buttons. Airtable record IDs, a short reason and a status only."""
+    base = _names_base(q)
+    table = (q.get("table_id") or [""])[0].strip()
+    if not ID_SAFE_RE.match(table):
+        raise AppError("Choose a table first.")
+    stage = _em_stage(q)
+    out = {"allowed": stage in recorddiagnose.ALLOWED_STAGES, "table_id": table, "stage": stage, "records": []}
+    if out["allowed"]:
+        ctx = _em_context(False, stage)
+        kept = DIAG.get((base, table, stage, ctx.ws))
+        if kept:
+            out["records"] = [dict(r, status_text=recorddiagnose.STATUS_TEXT[r["status"]], selectable=recorddiagnose.selectable(r)) for r in kept["failures"]]
+    return _lt_out(out)
+
+
+def api_emergency_diagnose(body):
+    """Diagnose ONE failed record of the last Go run: mode "alone" sends it by itself; mode "fields" creates it with AirtableRecordId only and sets its fields one at a time.
+    Dev and uat only, with the person's name and initials and the usual table and Workspace confirmation. It shares the Git-R-Done job slot."""
+    base = _names_base(body)
+    table = str(body.get("table_id") or "").strip()
+    if not ID_SAFE_RE.match(table):
+        raise AppError("Choose a table first.")
+    stage = _em_stage(body)
+    try:
+        recorddiagnose.check_stage(stage)
+    except recorddiagnose.DiagnoseError as e:
+        raise AppError(e.message, e.status)
+    mode, rid = body.get("mode"), str(body.get("record_id") or "")
+    if mode not in recorddiagnose.MODES:
+        raise AppError("Choose what to do with the record.")
+    name, initials = _ra_actor(body)
+    ctx = _em_context(True, stage)
+    conf = body.get("confirm")
+    if not (isinstance(conf, dict) and conf.get("table_id") == table and str(conf.get("workspace_id")) == ctx.ws):
+        raise AppError("Confirm the table and the Workspace ID exactly as shown before anything is sent.")
+    kept = DIAG.get((base, table, stage, ctx.ws))
+    if not kept:
+        raise AppError("There is no failed record list for this table in this session. Run Go again: it sends only the records not yet loaded and rebuilds the list.", 409)
+    entry = next((r for r in kept["failures"] if r["record_id"] == rid), None)
+    if entry is None or not recorddiagnose.selectable(entry):
+        raise AppError("Choose a refused record from the list. A record that may already exist in Planning is never sent again.", 409)
+    _ra_refuse_if_running()
+    with _emjob_lock:
+        for cur, what in ((EMJOB["current"], "A Git-R-Done job"), (LOADJOB["current"], "A Load a table step"), (RKJOB["current"], "A re-key step")):
+            if cur and cur.status == "running":
+                raise AppError("%s is going. Wait for it or cancel it first." % what, 409)
+        job = EmergencyJob(base, table, ctx.ws, STATE["db_path"], kind="diagnose", stage=stage)
+        job.diagnose = {"kept": kept, "entry": entry, "mode": mode, "actor": (name, initials)}
+        EMJOB["current"] = job
+    threading.Thread(target=_run_emergency_job, args=(job,), daemon=True).start()
+    return {"started": True, "job_id": job.id}
+
+
+def _run_diagnose_job(job, ctx, tr, secrets, about):
+    d = job.diagnose
+    about.update(key=next((f["planning_id"] for f in d["kept"]["fields"] if f.get("record_id")), None), record=d["entry"]["record_id"],
+                 names={f["planning_id"]: (emergency.PK_NAME if f.get("record_id") else d["kept"]["names"].get(f["field_id"], {}).get("name") or f["field_id"]) for f in d["kept"]["fields"]})
+    calls = emergency.CallLog()
+    calls.phase = "diagnose"
+    tr.http.recorder, tr.http.record_text = calls, False
+    update = tr.update_record
+    ids = {f["planning_id"]: f["field_id"] for f in d["kept"]["fields"]}
+
+    def tagged(record_id, fields):                      # so each logged call names the field it set
+        calls.field_id = ids.get(next(iter(fields)))
+        try:
+            update(record_id, fields)
+        finally:
+            calls.field_id = None
+    tr.update_record = tagged
+    rid, started = d["entry"]["record_id"], utc_now()
+    with db(job.db_path) as conn:
+        if d["mode"] == "alone":
+            res = recorddiagnose.send_alone(conn, d["kept"], rid, tr, extract_dir(), doc_fallback=_em_fetch_doc(job))
+        else:
+            res = recorddiagnose.field_by_field(conn, d["kept"], rid, tr, extract_dir(), doc_fallback=_em_fetch_doc(job), should_stop=job.cancel.is_set, progress=job.set_progress)
+    d["entry"].update(status=res["status"], reason=res["message"])
+    res.update(started_at=started, actor_name=d["actor"][0], actor_initials=d["actor"][1])
+    redact = lambda t: loadconfig.redact(t, secrets)
+    name = recorddiagnose.write_report(res, emergency_out_dir(), to_mhtml, REPORT_CSS, emergency_report.EXTRA_CSS, calls.entries, redact)
+    job.result = _lt_out(dict(res, files={"report": name}, call_count=len(calls.entries)))
+    job.status = "cancelled" if res["cancelled"] else "done"
 
 
 def api_emergency_report(q):
@@ -8029,7 +8158,7 @@ GET_ROUTES = {"/api/status": api_status, "/api/fieldselect/setup": api_fieldsele
               "/api/corefields/setup": api_corefields_setup, "/api/corefields/state": api_corefields_state, "/api/corefields/template.csv": api_corefields_template,
               "/api/corefields/crosswalk.csv": api_corefields_crosswalk, "/api/corefields/report": api_corefields_report,
               "/api/calcfields/setup": api_calcfields_setup, "/api/calcfields/forms/template.csv": api_calcfields_forms_template, "/api/calcfields/push/status": api_calcfields_push_status, "/api/calcfields/runs": api_calcfields_runs, "/api/calcfields/report": api_calcfields_report, "/api/calcfields/report.csv": api_calcfields_report_csv,
-              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/report": api_emergency_report, "/api/prune/setup": api_prune_setup, "/api/prune/report": api_prune_report, "/api/prune/recalc.csv": api_prune_recalc_csv, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
+              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/failures": api_emergency_failures, "/api/emergency/report": api_emergency_report, "/api/prune/setup": api_prune_setup, "/api/prune/report": api_prune_report, "/api/prune/recalc.csv": api_prune_recalc_csv, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
               "/api/reports/setup": api_reports_setup, "/api/reports/overview.html": api_reports_overview, "/api/reports/bundle.zip": api_reports_bundle}
 POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_create, "/api/db/update": api_db_update,
                "/api/schema/ingest": api_schema_ingest, "/api/schema/discard": api_schema_discard, "/api/depgraph/recompute": api_depgraph_recompute, "/api/links/directions/sync": api_link_directions_sync, "/api/records/register": api_records_register, "/api/core/object-type": api_core_object_type, "/api/core/parent": api_core_parent, "/api/field-writers/decide": api_field_writers_decide, "/api/field-writers/validate": api_field_writers_validate, "/api/links/directions/decide": api_link_directions_decide,
@@ -8038,7 +8167,7 @@ POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_creat
                "/api/calcfields/preflight": api_calcfields_preflight, "/api/calcfields/forms/upload": api_calcfields_forms_upload, "/api/calcfields/form/check": api_calcfields_form_check,
                "/api/calcfields/push": api_calcfields_push, "/api/calcfields/push/cancel": api_calcfields_push_cancel, "/api/calcfields/approve": api_calcfields_approve,
                "/api/corefields/scan": api_corefields_scan, "/api/corefields/create": api_corefields_create, "/api/corefields/reset": api_corefields_reset, "/api/corefields/cancel": api_corefields_cancel,
-               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/prune/recalc": api_prune_recalc, "/api/prune/recalc/save": api_prune_recalc_save, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/runall/abandon": api_runall_abandon, "/api/runall/unabandon": api_runall_unabandon, "/api/rekey/check": api_rekey_check, "/api/fieldselect/preview": api_fieldselect_preview, "/api/fieldselect/remove": api_fieldselect_remove, "/api/fieldselect/restore": api_fieldselect_restore, "/api/fieldselect/scan": api_fieldselect_scan, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
+               "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/diagnose": api_emergency_diagnose, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/prune/recalc": api_prune_recalc, "/api/prune/recalc/save": api_prune_recalc_save, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/runall/abandon": api_runall_abandon, "/api/runall/unabandon": api_runall_unabandon, "/api/rekey/check": api_rekey_check, "/api/fieldselect/preview": api_fieldselect_preview, "/api/fieldselect/remove": api_fieldselect_remove, "/api/fieldselect/restore": api_fieldselect_restore, "/api/fieldselect/scan": api_fieldselect_scan, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
                "/api/forms/save": api_forms_save, "/api/forms/preview": api_forms_preview,
                "/api/automations/save": api_automations_save,
                "/api/names/preview": api_names_preview, "/api/datatypes/apply": api_datatypes_apply, "/api/lookups/assign": api_lookups_assign, "/api/lookups/unassign": api_lookups_unassign, "/api/lookups/rename": api_lookups_rename, "/api/lookups/delete": api_lookups_delete, "/api/datatypes/default": api_datatypes_default,

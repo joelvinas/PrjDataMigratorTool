@@ -37,6 +37,7 @@ import planformula as pf
 import planningtransport as pt
 import recordload as rl
 import recordmap as rm
+import recorddiagnose as dg
 import scopecascade as sc
 import tableflush as tf
 import typemap as tm
@@ -424,8 +425,10 @@ def prepare_record_type(conn, state, env, tr, rt_item, rt_id, base_id, table_id,
     return True, pk_id
 
 
-def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=None, progress=None, should_stop=None, batch=None, reader=rl.read_extract):
-    """One Go run. `calls` is the CallLog already hooked to the transport's HTTP layer. Returns the result dict that the page shows and the reports are made from."""
+def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=None, progress=None, should_stop=None, batch=None, reader=rl.read_extract, keep=None):
+    """One Go run. `calls` is the CallLog already hooked to the transport's HTTP layer. Returns the result dict that the page shows and the reports are made from.
+    keep: a dict that, when records failed, receives what diagnosing them needs (recorddiagnose.py): the failed list, the record type and the fields the records were built from.
+    It stays in memory."""
     progress = progress or (lambda p: None)
     stop = should_stop or (lambda: False)
     started = utc_now()
@@ -759,6 +762,10 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
             result["records"].update(loaded=row["created"], failed=row["failed"], may_exist=row.get("may_exist", 0), already_loaded=max(0, len(records) - before),
                                      failures=[{"record_id": rid, "reason": why} for rid, why in row["failures"][:200]])
             result["cancelled"] = bool(res.get("cancelled"))
+            if keep is not None and row["failures"]:
+                keep.update(base_id=base_id, table_id=table_id, table_name=schema["table_name"], stage=env.name, workspace_id=ctx.ws, record_type=rt_id,
+                            fields=tables[table_id]["fields"], names={r["field_id"]: {"name": r["field_name"], "type": r["final_type"]} for r in result["fields"]},
+                            failures=dg.failed_list(row["failures"], row.get("may_exist_ids")))
         except (rm.RecordMapError, rl.RecordLoadError) as e:
             notes.append("The records could not be loaded: %s" % e)
         finally:
