@@ -333,6 +333,12 @@ def link_holds(cat, table_id):
     return held
 
 
+def never_attempted(f, scoped, holds):
+    """True when a run leaves this field alone whatever Planning says: out of scope by proxy, a type loaded later, removed from the import, merged into another field, or held
+    back. Such a field is listed in the result as skipped; it is not counted or named in the progress of the field creation."""
+    return f["field_id"] in scoped or f["field_id"] in holds or f["data_type"] in SKIP_TYPES or f["abandoned"] or f["merged"]
+
+
 def formula_order(fields, cat):
     """The fields of one table in the order they are created: every ordinary field first (a formula may read any of them), then the formulas, each after the formulas it reads;
     a formula caught in a loop goes last (it is refused there). Sorted, so the same schema always gives the same order."""
@@ -492,13 +498,18 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
     # ---- 2. the fields
     calls.phase = "fields"
     loadable = [{"field_id": "(record id)", "planning_id": pk_id, "kind": "text", "options": {}, "linked_table_id": None, "single": False, "pass": "records", "raw": True, "record_id": True}]
-    for n, f in enumerate(formula_order(schema["fields"], cat), 1):
+    ordered = formula_order(schema["fields"], cat)
+    to_create = sum(1 for f in ordered if not never_attempted(f, scoped, holds))
+    reached = 0
+    for f in ordered:
         if stop():
             result["cancelled"] = True
             break
         fid = f["field_id"]
         calls.field_id = fid
-        progress({"phase": "fields", "done": n - 1, "total": len(schema["fields"]), "item": f["field_name"]})
+        if not never_attempted(f, scoped, holds):
+            progress({"phase": "fields", "done": reached, "total": to_create, "left_out": len(ordered) - to_create, "item": f["field_name"]})
+            reached += 1
         s = stats.get(fid) or {}
         row = {"field_id": fid, "field_name": f["field_name"], "airtable_type": f["data_type"], "suggested_planning": f["suggested"]["planning"], "suggested_core": f["suggested"]["core"],
                "suggested_label": f["suggested"]["label"], "sent_name": "", "attempted_type": "", "attempted_from": "", "attempt1": "", "attempt1_error_code": "", "attempt1_error": "",

@@ -196,7 +196,7 @@ function renderJob(j) {
     ? (p.phase === "flush" ? "Deleting records: " + fmt(p.deleted || 0) + " deleted" + (p.failed ? ", " + fmt(p.failed) + " refused" : "")
       : p.phase === "prune" ? "Deleting fields: " + fmt(p.done || 0) + " of " + fmt(p.total || 0) + (p.item ? " (" + p.table + ": " + p.item + ")" : "")
       : p.phase === "reaudit" || p.phase === "audit" ? "Checking that nothing changed since the audit"
-      : ({ fields: "Creating fields", records: "Loading records", links: "Setting links", reread: "Reading the table from Airtable", check: "Checking the records already in Planning" }[p.phase] || "Working") + (p.total ? ": " + fmt(p.done || 0) + " of " + fmt(p.total) : "") + (p.item && p.phase === "fields" ? " (" + p.item + ")" : "")) : "";
+      : ({ fields: "Creating fields", records: "Loading records", links: "Setting links", reread: "Reading the table from Airtable", check: "Checking the records already in Planning" }[p.phase] || "Working") + (p.total ? ": " + fmt(p.done || 0) + " of " + fmt(p.total) : "") + (p.item && p.phase === "fields" ? " (" + p.item + ")" : "") + (p.left_out && p.phase === "fields" ? "; " + fmt(p.left_out) + " other field(s) are left out (the result says why)" : "")) : "";
   if (j.status !== "running") {
     stopTimer();
     if (j.kind === "prune") { if (typeof pruneJobDone === "function") pruneJobDone(j); }
