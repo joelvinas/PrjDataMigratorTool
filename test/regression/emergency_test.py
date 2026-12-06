@@ -247,6 +247,17 @@ c4 = sqlite3.connect(dbp4); [c4.execute("delete from " + t) for t in ("load_id_m
 res4, _c = go(fk4, "tX", db=dbp4)
 check("a failing record is counted and listed by its record ID, and the others load", res4["records"]["failed"] >= 1 and res4["records"]["loaded"] >= 1 and all(f["record_id"].startswith("rec") for f in res4["records"]["failures"]), res4["records"])
 
+# ---- the progress of the field creation counts and names only the fields the run creates: not a removed one, a link or an attachment
+dbp6 = os.path.join(tmp, "base6.db"); shutil.copy(dbp, dbp6)
+c6 = sqlite3.connect(dbp6); [c6.execute("delete from " + t) for t in ("load_id_map", "target_mappings", "record_pass_markers", "source_records")]
+c6.execute("insert into field_names(airtable_field_id, abandoned, abandoned_by, abandoned_at, abandoned_reason) values ('fNum', 1, 'Test Person', '2026-01-02', 'fabricated')"); c6.commit(); c6.close()
+ticks, fk6 = [], Fake()
+res6, _c = go(fk6, "tX", db=dbp6, progress=ticks.append)
+ft = [t for t in ticks if t["phase"] == "fields"]
+check("the progress total is the fields to create: ten fields less the removed one, the link and the attachment", len(ft) == 7 and {(t["total"], t["left_out"]) for t in ft} == {(7, 3)} and [t["done"] for t in ft] == list(range(7)), ft)
+check("a removed field is never named in the progress or sent, and the result still lists it as skipped", "Amount" not in [t["item"] for t in ft] and not [x for x in fk6.posts("/fields") if isinstance(x[2], dict) and x[2].get("displayName") in ("Amount", "PRE-Amount")]
+      and [f["outcome"] for f in res6["fields"] if f["field_id"] == "fNum"] == ["skipped"] and len(res6["fields"]) == 10, [t["item"] for t in ft])
+
 # ---- the missing saved file: a re-read from Airtable is used and said so
 dbp5 = os.path.join(tmp, "base5.db"); shutil.copy(dbp, dbp5)
 c5 = sqlite3.connect(dbp5); [c5.execute("delete from " + t) for t in ("load_id_map", "target_mappings", "record_pass_markers", "source_records")]; c5.commit(); c5.close()
