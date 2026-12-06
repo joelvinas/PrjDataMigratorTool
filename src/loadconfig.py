@@ -10,7 +10,17 @@ not per environment:
                    "test": {...}, "prod": {...}}
     }
 
-Planning has one block per STAGE (a Workspace). The stage names are dev, uat (also written test) and production (also written prod); test and prod are stored as uat and
+Planning's bearer token belongs to a USER, so one token reaches every Workspace. The preferred shape therefore has ONE block per Workfront address (the key, such as
+"prod", is only a label) that holds base_url, bearer_token and the optional shared settings once, and a "workspaces" object with one entry per STAGE:
+
+      "planning": {"prod": {"base_url": "https://...", "bearer_token": "PASTE_PLANNING_BEARER_TOKEN_HERE",
+                            "workspaces": {"dev":  {"workspace_id": "...", "section_name": "...", "share_with": [...]},
+                                           "uat":  {...}, "prod": {...}}}}
+
+A workspace entry inherits every setting of its block (api_path, default_currency and so on) and may override any of them. The older shape (one full block per stage, each with
+its own base_url, bearer_token and workspace_id) still works.
+
+Planning has one stage per Workspace. The stage names are dev, uat (also written test) and production (also written prod); test and prod are stored as uat and
 production, the names the database allows. Defining both names of one stage (uat and test, or production and prod) is ambiguous: that stage is left out and
 planning_problems() says why.
 
@@ -89,34 +99,65 @@ def planning_stage(name):
     return PLANNING_STAGE_ALIASES.get(n, n)
 
 
-def _planning_keys(data):
-    """{stage: [config keys that name it, as written]} for the planning blocks that are objects and name a known stage. Keys sorted, so the result is the same every time."""
+def _planning_entries(data):
+    """[(path, label, stage, block)] for every Planning stage config.json names, sorted by path so the result is the same every time. `path` is where the stage sits in
+    config.json (for messages), `label` is the stage name as written, `block` is the settings of that stage: for the one-token shape (a block with "workspaces") the block's
+    own settings with the workspace entry laid over them, for the older shape the stage block itself. Only objects that name a known stage count."""
     p = (data.get("workfront") or {}).get("planning")
-    out = {}
-    if isinstance(p, dict) and "base_url" not in p:
+    if not isinstance(p, dict):
+        return []
+    out = []
+
+    def from_instance(prefix, inst):
+        shared = {k: v for k, v in inst.items() if k != "workspaces"}
+        for w in sorted(inst["workspaces"], key=str):
+            if isinstance(inst["workspaces"][w], dict) and planning_stage(w) in PLANNING_STAGES:
+                merged = dict(shared)
+                merged.update(inst["workspaces"][w])
+                out.append((prefix + str(w), str(w), planning_stage(w), merged))
+
+    if isinstance(p.get("workspaces"), dict):
+        from_instance("", p)
+    elif "base_url" not in p:
         for k in sorted(p, key=str):
-            if isinstance(p[k], dict) and planning_stage(k) in PLANNING_STAGES:
-                out.setdefault(planning_stage(k), []).append(str(k))
+            v = p[k]
+            if isinstance(v, dict) and isinstance(v.get("workspaces"), dict):
+                from_instance(str(k) + ".workspaces.", v)
+            elif isinstance(v, dict) and planning_stage(k) in PLANNING_STAGES:
+                out.append((str(k), str(k), planning_stage(k), v))
+    return out
+
+
+def _planning_keys(data):
+    """{stage: [config paths that name it, as written]} for the stages config.json defines. Sorted, so the result is the same every time."""
+    out = {}
+    for path, _label, stage, _block in _planning_entries(data):
+        out.setdefault(stage, []).append(path)
     return out
 
 
 def planning_blocks(data):
-    """{stage: settings block} for Workfront Planning, stages in the order dev, uat, production. The user defines them in config.json under workfront.planning, one block per
-    stage ("DEV", "dev" and "Dev" are the same; "test" is uat and "prod" is production), each with its own base_url, bearer_token and workspace_id. A stage named twice (uat and
-    test) is left out (see planning_problems). An older config whose planning block holds base_url directly is one block that serves dev and uat."""
+    """{stage: settings block} for Workfront Planning, stages in the order dev, uat, production. The user defines them in config.json under workfront.planning, either as one
+    block per Workfront address with a "workspaces" object (one token for every Workspace) or as one full block per stage ("DEV", "dev" and "Dev" are the same; "test" is uat
+    and "prod" is production). A stage named twice (uat and test) is left out (see planning_problems). An older config whose planning block holds base_url directly (and no
+    workspaces) is one block that serves dev and uat."""
     p = (data.get("workfront") or {}).get("planning")
     if not isinstance(p, dict):
         return {}
-    if "base_url" in p:
+    if "base_url" in p and not isinstance(p.get("workspaces"), dict):
         return {"dev": p, "uat": p}
-    keys = _planning_keys(data)
-    return {s: p[keys[s][0]] for s in PLANNING_STAGES if len(keys.get(s, ())) == 1}
+    found = {}
+    for _path, _label, stage, block in _planning_entries(data):
+        found.setdefault(stage, []).append(block)
+    return {s: found[s][0] for s in PLANNING_STAGES if len(found.get(s, ())) == 1}
 
 
 def planning_labels(data):
     """{stage: the name config.json uses for it}, for the stage picker ("uat" may be written "test"). Only the usable stages of planning_blocks."""
-    keys = _planning_keys(data)
-    return {s: (keys[s][0].strip().lower() if s in keys else s) for s in planning_blocks(data)}
+    names = {}
+    for _path, label, stage, _block in _planning_entries(data):
+        names.setdefault(stage, []).append(label)
+    return {s: (names[s][0].strip().lower() if s in names else s) for s in planning_blocks(data)}
 
 
 def planning_problems(data):
@@ -162,7 +203,8 @@ def planning_sharing(data, stage):
     block = planning_blocks(data).get(planning_stage(stage))
     if not isinstance(block, dict) or ("share_with" not in block and "section_name" not in block):
         return None
-    where = "workfront.planning.%s" % planning_labels(data).get(planning_stage(stage), planning_stage(stage))
+    paths = _planning_keys(data).get(planning_stage(stage))
+    where = "workfront.planning.%s" % (paths[0] if paths else planning_stage(stage))
     if "share_with" not in block or "section_name" not in block:
         raise ConfigError("config.json (%s) needs both share_with and section_name, or neither: %s is missing." % (where, "share_with" if "share_with" not in block else "section_name"))
     sec = block.get("section_name")
@@ -202,7 +244,7 @@ def secret_values(data):
         if c:
             out.add(c.secret())
     p = (data.get("workfront") or {}).get("planning")        # a stage left out as ambiguous still has a token to keep out of messages
-    for b in ([p] if isinstance(p, dict) and "base_url" in p else list(p.values()) if isinstance(p, dict) else []):
+    for b in ([p] if isinstance(p, dict) and "base_url" in p else list(p.values()) if isinstance(p, dict) else []):    # a block with workspaces holds its token once, at its own level
         for k in SECRET_KEYS:
             if isinstance(b, dict) and _real(b.get(k)):
                 out.add(str(b[k]).strip())

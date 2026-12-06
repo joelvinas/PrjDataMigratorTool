@@ -66,6 +66,21 @@ check("a stage named twice (uat and test) is left out, never guessed", list(lc.p
 check("and the problem says which names clash, with no value from the blocks", len(lc.planning_problems(AMB)) == 1 and "uat" in lc.planning_problems(AMB)[0] and "test" in lc.planning_problems(AMB)[0]
       and "TOKEN" not in lc.planning_problems(AMB)[0] and "wsU" not in lc.planning_problems(AMB)[0], lc.planning_problems(AMB))
 check("the tokens of a stage left out are still secrets to redact", {"uatTOKEN0123456789", "testTOKEN0123456789"} <= lc.secret_values(AMB))
+# ---- one token for every Workspace: one block per address with a "workspaces" object; a workspace inherits the block's settings
+OT = {"workfront": {"planning": {"prod": {"base_url": "https://a.example.com", "bearer_token": "oneTOKEN0123456789", "default_currency": "USD", "workspaces": {
+      "dev": {"workspace_id": "wsD", "section_name": "Dev section"}, "Test": {"workspace_id": "wsT", "default_currency": "EUR"}, "prod": {"workspace_id": "PASTE_PROD_WORKSPACE_ID_HERE"}, "qa": {"workspace_id": "wsQ"}}}}}}
+check("the workspaces of one block are the stages, test and prod under their database names", list(lc.planning_blocks(OT)) == ["dev", "uat", "production"] and lc.planning_problems(OT) == []
+      and lc.planning_labels(OT) == {"dev": "dev", "uat": "test", "production": "prod"})
+check("every stage uses the one token and address, and its own Workspace", all(lc.credentials(OT, "planning", s).secret() == "oneTOKEN0123456789" and lc.credentials(OT, "planning", s).base_url == "https://a.example.com" for s in ("dev", "uat"))
+      and lc.credentials(OT, "planning", "dev").workspace_id == "wsD" and lc.credentials(OT, "planning", "test").workspace_id == "wsT" and lc.credentials(OT, "planning", "production").workspace_id is None)
+check("a workspace inherits the block's settings and may override them", lc.credentials(OT, "planning", "dev").extra.get("default_currency") == "USD" and lc.credentials(OT, "planning", "uat").extra.get("default_currency") == "EUR"
+      and "workspaces" not in lc.credentials(OT, "planning", "dev").extra)
+check("the token is a secret to redact, and status says which stages are ready", "oneTOKEN0123456789" in lc.secret_values(OT) and lc.status(OT)["planning_stages"] == {"dev": True, "uat": True, "production": False})
+OT2 = {"workfront": {"planning": {"prod": {"base_url": "https://a.example.com", "bearer_token": "oneTOKEN0123456789", "workspaces": {"uat": {"workspace_id": "wsU"}, "test": {"workspace_id": "wsT"}}}}}}
+check("a stage named twice inside one block is left out, with the path in the message and no value", list(lc.planning_blocks(OT2)) == [] and len(lc.planning_problems(OT2)) == 1
+      and "prod.workspaces.uat" in lc.planning_problems(OT2)[0] and "TOKEN" not in lc.planning_problems(OT2)[0])
+SH = {"workfront": {"planning": {"prod": {"base_url": "https://a.example.com", "bearer_token": "oneTOKEN0123456789", "workspaces": {"dev": {"workspace_id": "wsD", "section_name": "S", "share_with": [{"subjectId": "u1", "subjectType": "user", "role": "R"}]}}}}}}
+check("share_with and section_name are read per workspace", lc.planning_sharing(SH, "dev") == {"share_with": [{"subjectId": "u1", "subjectType": "user", "role": "R"}], "section_name": "S"} and lc.planning_sharing(OT, "uat") is None)
 import tableload
 cf = os.path.join(d, "tp.json"); json.dump(TP, open(cf, "w"))
 check("a run named prod uses the production block and is stored as production", tableload.planning_context(cf, "prod", False).stage == "production" and tableload.planning_context(cf, "prod", False).ws == "wsP")
