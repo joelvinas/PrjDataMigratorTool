@@ -98,7 +98,7 @@ c.close()
 # ---- the names-and-types importer: the template, and held conflicts
 s, d, h = raw("GET", "/api/names/import-template.csv")
 lines = d.decode("utf-8-sig").splitlines()
-check("the template downloads as a CSV with the header and one example row", s == 200 and "csv" in h["Content-Type"] and "attachment" in h["Content-Disposition"] and len(lines) == 2 and lines[1].startswith("fldEXAMPLE"), lines)
+check("the template downloads as a CSV with the header and one example row", s == 200 and "csv" in h["Content-Type"] and "attachment" in h["Content-Disposition"] and len(lines) == 2 and lines[0].startswith("table_name,table_id,field_id,") and lines[1].split(",")[2].startswith("fldEXAMPLE"), lines)
 s2, dn, h2 = raw("GET", "/names"); check("the Names page links the template and explains held values", b"import-template.csv" in dn and b"reported and held" in dn)
 import base64
 body = "\r\n".join(["field_id,old_name,planning_name,core_name,core_label,planning_data_type,core_data_type,core_display_type", "fldD01,Order Name,Order Title,Order Title,Order Title,long-text,TEXT,TEXT", "fldEXAMPLE0000000,x,x,x,x,text,TEXT,TEXT", ""])

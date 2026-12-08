@@ -11,9 +11,11 @@ data_type_defaults (the default mapping per Airtable type); a person applies the
 is shown as invalid and is cleared by a person (clear_invalid); the old value is kept in the history. Only schema metadata is read, never a record value.
 Nothing is random: a batch ID is "T" plus the next event number.
 """
+import connection as cx
 import datatypes as dt
 import fieldgroups as fgp
 import fieldnames_store as fs
+import namedrefs as nr
 from fieldnames_store import StoreError
 
 TABLES = ("data_type_defaults", "field_type_decisions", "data_type_events")
@@ -119,6 +121,8 @@ def _fields(conn, base_id):
                 proposed = {"type": d["type"], "display_type": d["display_type"]}
             out[system] = {"type": cur, "display_type": disp, "state": dt.state(system, cur, disp), "proposed": proposed, "note": d.get("note"),
                            "decision": {"source": dec["source"], "by": dec["decided_by"], "at": dec["decided_at"], "reason": dec["reason"]} if dec else None}
+            if system == "planning":
+                out[system]["connection"] = cx.describe(cur, n.get(cx.COLUMN), f.get("prefers_single_record_link"))
         rows.append(out)
     return rows
 
@@ -135,7 +139,7 @@ def review(conn, base_id):
     m = missing(conn)
     return {"base_id": base_id, "ready": not m, "missing": m, "planning_types": list(dt.PLANNING_TYPES), "core_data_types": list(dt.CORE_DATA_TYPES),
             "core_display_types": list(dt.CORE_DISPLAY_TYPES), "unverified_display_types": sorted(dt.CORE_UNVERIFIED_DISPLAY), "defaults": read_defaults(conn),
-            "fields": rows, "counts": counts, "airtable_types": sorted({r["airtable_type"] for r in rows})}
+            "connection_ready": cx.has_column(conn) and not m, "connection_values": list(cx.VALUES), "fields": rows, "counts": counts, "airtable_types": sorted({r["airtable_type"] for r in rows})}
 
 
 # ---------------------------------------------------------------- writing
@@ -255,3 +259,57 @@ def record_import(conn, actor, items, batch):
         conn.execute("INSERT INTO data_type_events(batch_id, airtable_field_id, system, event_type, old_type, old_display_type, new_type, new_display_type, source, actor, reason) "
                      "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (batch, fid, system, "change" if old or old_disp else "set", old, old_disp, new, new_disp, "import", actor, batch))
     return len(items)
+
+
+# ---------------------------------------------------------------- the connection type of a reference field (migration 034)
+def set_connection(conn, base_id, actor, reason, changes):
+    """Set the connection type (single or multiple) of reference fields, all or nothing, with one who and one why. changes = [{field_id, connection}].
+    Only a field whose Planning type is reference can have one. The old and new value go to data_type_events (new_type 'reference', new_display_type = the connection)."""
+    _require(conn)
+    if not cx.has_column(conn):
+        raise StoreError("Saving a connection type needs migration 034 (field_names.planning_connection) applied to this database first.", 409)
+    actor, reason = fs.clean_actor(actor), fs._reason(reason, required=True)
+    if not isinstance(changes, list) or not changes:
+        raise StoreError("Give at least one field to change.")
+    by_id = {r["field_id"]: r for r in _fields(conn, base_id)}
+    plan = []
+    for c in changes:
+        fid = str((c or {}).get("field_id") or "")
+        r = by_id.get(fid)
+        if not r or r["abandoned"] or r["consolidated"]:
+            raise StoreError("Field %r is not an active field of this base." % fid, 404)
+        value = cx.clean((c or {}).get("connection"))
+        if value not in cx.VALUES:
+            raise StoreError("The connection type must be 'single' or 'multiple'.")
+        info = r["planning"]["connection"]
+        if not info["applies"]:
+            raise StoreError("A connection type applies only when the Planning type is reference; the type of %s is %r." % (nr.ref(r["field_name"], fid), r["planning"]["type"] or "not set"))
+        plan.append((fid, info["value"], value))
+    changed = 0
+    with conn:
+        batch = _batch(conn)
+        for fid, old, new in plan:
+            conn.execute("UPDATE field_names SET %s=?, updated_at=CURRENT_TIMESTAMP WHERE airtable_field_id=?" % cx.COLUMN, (new, fid))
+            if old != new:
+                changed += 1
+            conn.execute("INSERT INTO data_type_events(batch_id, airtable_field_id, system, event_type, old_type, old_display_type, new_type, new_display_type, source, actor, reason) "
+                         "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (batch, fid, "planning", "change", cx.REFERENCE, old, cx.REFERENCE, new, "override", actor, reason))
+    return {"batch": batch, "changed": changed, "unchanged": len(plan) - changed}
+
+
+def record_connection_import(conn, actor, items, batch):
+    """After a spreadsheet import stored connection types: items = [(field_id, old, new)]. Nothing happens before the migrations are applied."""
+    if missing(conn) or not items:
+        return 0
+    for fid, old, new in sorted(items):
+        conn.execute("INSERT INTO data_type_events(batch_id, airtable_field_id, system, event_type, old_type, old_display_type, new_type, new_display_type, source, actor, reason) "
+                     "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (batch, fid, "planning", "change", cx.REFERENCE, old, cx.REFERENCE, new, "import", actor, batch))
+    return len(items)
+
+
+def connection_warnings(conn, base_id, read_table):
+    """For every field whose Planning type is reference and whose connection type is single: does a saved record show a cell with more than one linked record?
+    -> {field_id: {cells} | {unchecked}}. Counts only; read_table(table_id) returns the saved record file."""
+    rows = [r for r in _fields(conn, base_id) if not r["abandoned"] and not r["consolidated"] and r["airtable_type"] == cx.LINK_TYPE
+            and r["planning"]["connection"]["value"] == cx.SINGLE]
+    return cx.single_warnings([{"field_id": r["field_id"], "table_id": r["table_id"]} for r in rows], read_table)

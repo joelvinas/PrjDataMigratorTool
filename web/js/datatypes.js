@@ -5,7 +5,7 @@
 
 const ACTOR_KEY = "migrationControl.reviewer";
 const PER_PAGE = 50;
-const D = { R: null, page: 0 };
+const D = { R: null, page: 0, W: {} };
 const baseNow = () => $("baseId").value.trim();
 const actorNow = () => $("actor").value.trim();
 const reasonNow = () => $("reason").value.trim();
@@ -35,6 +35,15 @@ async function load() {
     D.page = 0; say("pageMessage", "");
   } catch (e) { D.R = null; say("pageMessage", e.message, "err"); }
   render();
+  loadWarnings();
+}
+
+/* The single-connection warning: a count from the saved record file, never a value. It never blocks a save, and a failure here only means "not checked". */
+async function loadWarnings() {
+  D.W = {};
+  if (!D.R) return;
+  try { D.W = (await api("GET", "/api/datatypes/connection-warnings?base_id=" + encodeURIComponent(baseNow()))).warnings || {}; } catch (e) { D.W = {}; }
+  renderFields();
 }
 
 /* One call for every change: the same initials and reason go with it, and the page is rebuilt from what the server returns. */
@@ -44,6 +53,7 @@ async function decide(path, body, msgId, okText) {
   try {
     const r = await api("POST", path, Object.assign({ base_id: baseNow(), actor: actorNow(), reason: reasonNow() }, body));
     if (r.review) D.R = r.review;
+    if (r.warnings) D.W = r.warnings;
     render();
     say(msgId, typeof okText === "function" ? okText(r) : okText || "Done.", "ok");
     return r;
@@ -53,6 +63,7 @@ async function decide(path, body, msgId, okText) {
 function render() {
   const R = D.R, ready = !!R && R.ready;
   $("notReady").hidden = !R || R.ready;
+  if (R && R.ready && !R.connection_ready) { $("notReady").hidden = false; $("notReadyText").textContent = "Saving a connection type (single or multiple) needs migration 034 applied to this database. Until then the default from Airtable is shown and used."; }
   if (R && !R.ready) $("notReadyText").textContent = "Saving types needs migrations 021 and 022 applied to this database. Still missing: " + R.missing.join(", ") + ". You can look at the current values below; nothing can be saved until then.";
   for (const id of ["btnClearInvalid", "btnDefaults", "btnValue", "btnClear"]) $(id).disabled = !ready;
   renderSummary(); renderDefaults(); renderBulkControls(); renderFields();
@@ -125,6 +136,31 @@ function fieldMatches(f) {
   if (c && f.core.state !== c) return false;
   return !q || f.field_name.toLowerCase().includes(q) || f.field_id.toLowerCase().includes(q);
 }
+/* The connection type: only for a Planning type of reference. The select follows the Planning type select above it, so choosing another type blanks and disables it. */
+function connectionCell(f, pt) {
+  const c = f.planning.connection || {};
+  const sel = el("select", { "aria-label": "Connection type for " + f.field_name });
+  sel.appendChild(el("option", { value: "", text: "" }));
+  for (const v of D.R.connection_values || ["single", "multiple"]) sel.appendChild(el("option", { value: v, text: v }));
+  const hint = el("div", { class: "hint" });
+  const warn = el("div", { class: "hint warn" });
+  const save = btn("Save connection", () => decide("/api/datatypes/connection", { changes: [{ field_id: f.field_id, connection: sel.value }] }, "fieldsMessage", "Saved the connection type of " + refText(f.field_name, f.field_id) + "."));
+  function sync() {
+    const on = pt.value === "reference";
+    sel.disabled = !on; save.disabled = !on || !D.R.connection_ready || !sel.value; save.hidden = !on;
+    if (!on) { sel.value = ""; hint.textContent = ""; warn.textContent = ""; return; }
+    if (!sel.value) sel.value = c.value || c.default || "multiple";
+    hint.textContent = "default from Airtable: " + c.default + (c.stored ? "; saved: " + c.stored : "");
+    const w = D.W[f.field_id];
+    warn.textContent = sel.value === "single" && w && w.cells > 0 ? "Warning: " + fmt(w.cells) + " record(s) have more than one linked record in this field; a single connection holds only one." :
+      (sel.value === "single" && w && w.unchecked ? "Not checked against the saved records: " + w.unchecked : "");
+    save.disabled = !D.R.connection_ready;
+  }
+  pt.addEventListener("change", sync); sel.addEventListener("change", sync);
+  if (f.planning.connection && f.planning.connection.applies) sel.value = c.value || "";
+  sync();
+  return el("td", {}, sel, hint, warn, save);
+}
 function decisionCell(f) {
   const bits = [];
   for (const [sys, name] of [["planning", "Planning"], ["core", "Core"]]) {
@@ -152,7 +188,7 @@ function renderFields() {
     const save = (sys) => btn("Save " + sys, () => decide("/api/datatypes/apply", { system: sys, mode: "each", changes: [{ field_id: f.field_id, type: sys === "planning" ? pt.value : cd.value, display_type: sys === "core" ? cp.value : null }] },
       "fieldsMessage", "Saved " + refText(f.field_name, f.field_id) + "."), { disabled: !D.R.ready });
     body.appendChild(el("tr", {}, el("td", { text: f.table_name }), el("td", {}, el("div", { text: f.field_name }), el("div", { class: "hint", text: f.field_id })), el("td", { text: f.airtable_type }),
-      el("td", {}, pt, hint(f.planning), save("planning")), el("td", {}, cd, hint(f.core)), el("td", {}, cp, save("core")), decisionCell(f), el("td", {})));
+      el("td", {}, pt, hint(f.planning), save("planning")), connectionCell(f, pt), el("td", {}, cd, hint(f.core)), el("td", {}, cp, save("core")), decisionCell(f), el("td", {})));
   }
 }
 

@@ -16,6 +16,7 @@ import namedrefs as nr
 from collections import OrderedDict, defaultdict
 from datetime import datetime, timezone
 
+import connection as cx
 import datatypes as dt
 import fielddesc as fd
 import fieldwriters as fw
@@ -73,7 +74,7 @@ def load_fields(conn, base_id):
     fields = _rows(conn.execute("""
         SELECT f.field_id, f.table_id, f.table_name, f.field_name, f.data_type, f.linked_table_id, f.source_link_field_id,
                f.row_count, f.null_count, f.cardinality, f.cardinality_is_capped,
-               f.source_field_id, f.referenced_field_ids, f.field_description,
+               f.source_field_id, f.referenced_field_ids, f.field_description, f.prefers_single_record_link,
                (EXISTS(SELECT 1 FROM api_call_log a WHERE a.purpose='profile_page' AND a.success=1 AND a.table_id=f.table_id AND a.timestamp >= f.updated_at)
                 AND NOT EXISTS(SELECT 1 FROM runbook_logs r WHERE r.failing_component='profile_page:' || f.table_id AND r.status='OPEN'
                                AND r.timestamp >= f.updated_at)) AS profiled
@@ -280,6 +281,7 @@ def review(conn, base_id, settings=None, gate=True):
         row = {"field_id": fid, "table_id": e["table_id"], "table_name": fbi[fid]["table_name"], "original": e["original"], "data_type": fbi[fid]["data_type"],
                "presence": e["presence"], "abandoned": e["abandoned"] and fid not in c["merged"], "target_type": n.get("target_type"), "core_target_type": n.get("core_target_type"),
                "core_display_type": n.get("core_display_type"), "import_batch": n.get("import_batch"),
+               "connection": cx.describe(n.get("target_type"), n.get(cx.COLUMN), fbi[fid].get("prefers_single_record_link")),
                "description": desc[fid],
                "abandon": {"by": n.get("abandoned_by"), "at": n.get("abandoned_at"), "reason": n.get("abandoned_reason")} if e["abandoned"] and fid not in c["merged"] else None,
                "consolidated": ({"group_id": c["merged"][fid]["group_id"], "survivor_id": c["merged"][fid]["survivor_id"], "survivor_name": fbi[c["merged"][fid]["survivor_id"]]["field_name"],
@@ -700,7 +702,7 @@ def import_names(conn, base_id, actor, csv_base64=None, csv_text=None):
     imp = fio.parse_import(text, fields, other, base_id)
     _, names = _stored(conn, base_id)
     batch = "import-" + _now().replace(" ", "T").replace(":", "")
-    now, applied, kept, typed, held, unchanged = _now(), 0, 0, [], [], 0
+    now, applied, kept, typed, held, unchanged, connected = _now(), 0, 0, [], [], 0, []
     fnames = {f["field_id"]: f["field_name"] for f in fields}
     def hold(fid, what, target, current, wanted):
         held.append({"field_id": fid, "field_name": fnames.get(fid, ""), "what": what, "target": target, "current": current, "file": wanted})
@@ -708,8 +710,12 @@ def import_names(conn, base_id, actor, csv_base64=None, csv_text=None):
     core_skipped = bool(imp["core_types"]) and not have_core
     if core_skipped:
         imp["problems"].append({"kind": "CORE_NEEDS_MIGRATION", "severity": "warn", "field_id": "", "detail": "The file has Core types, but migration 022 (field_names.core_display_type) is not applied, so no Core type was stored."})
+    have_conn = cx.has_column(conn)
+    if imp.get("connections") and not have_conn:
+        imp["problems"].append({"kind": "CONNECTION_NEEDS_MIGRATION", "severity": "warn", "field_id": "", "detail": "The file has connection types, but migration 034 (field_names.planning_connection) is not applied, so none was stored."})
+    prefers = {f["field_id"]: f.get("prefers_single_record_link") for f in fields}
     with conn:
-        for fid in sorted(set(imp["manual"]) | set(imp["target_types"]) | set(imp["core_types"])):
+        for fid in sorted(set(imp["manual"]) | set(imp["target_types"]) | set(imp["core_types"]) | set(imp["connections"] if have_conn else ())):
             row = names.get(fid) or {}
             for t, name in sorted((imp["manual"].get(fid) or {}).items()):
                 if not name:
@@ -748,10 +754,25 @@ def import_names(conn, base_id, actor, csv_base64=None, csv_text=None):
                                  "DO UPDATE SET core_target_type=excluded.core_target_type, core_display_type=excluded.core_display_type, import_batch=excluded.import_batch, "
                                  "updated_at=excluded.updated_at", (fid, pair[0], pair[1], batch, now))
                     typed.append((fid, "core", cur[0], cur[1], pair[0], pair[1]))
+            want = imp["connections"].get(fid) if have_conn else None
+            if want:
+                ptype = imp["target_types"].get(fid) or row.get("target_type")
+                if not cx.applies(ptype):
+                    imp["problems"].append({"kind": "CONNECTION_NOT_REFERENCE", "severity": "info", "field_id": fid, "detail": "A connection type was given, but this field's Planning type is not reference, so it was ignored."})
+                else:
+                    have = cx.effective(row.get(cx.COLUMN), prefers.get(fid))
+                    if have == want:
+                        unchanged += 1
+                    elif row.get(cx.COLUMN) in cx.VALUES:
+                        hold(fid, "connection type", "planning", have, want)     # a person already chose one: reported and held, never overwritten
+                    else:
+                        conn.execute("UPDATE field_names SET %s=?, import_batch=?, updated_at=? WHERE airtable_field_id=?" % cx.COLUMN, (want, batch, now, fid))
+                        connected.append((fid, have, want))
         import datatypes_store as dts           # imported here: datatypes_store imports this module
         dts.record_import(conn, actor, typed, batch)
+        dts.record_connection_import(conn, actor, connected, batch)
     held.sort(key=lambda h: (h["field_id"], h["what"], h["target"]))
-    return {"batch": batch, "rows": imp["rows"], "names_imported": applied, "types_imported": len(typed), "kept_approved": kept, "unchanged": unchanged,
+    return {"batch": batch, "rows": imp["rows"], "names_imported": applied, "types_imported": len(typed), "connections_imported": len(connected), "kept_approved": kept, "unchanged": unchanged,
             "held": held[:2000], "held_count": len(held), "problems": imp["problems"][:2000], "problem_count": len(imp["problems"]), "note": note}
 
 
@@ -821,9 +842,9 @@ def loader_inputs(conn, base_id):
         if isinstance(items, list):
             choices[r[0]] = [{"id": str(x.get("id")), "name": str(x.get("name"))} for x in items if isinstance(x, dict) and x.get("id") is not None]
     counts = {r[0]: r[1] for r in conn.execute("SELECT table_id, MAX(row_count) FROM airtable_fields WHERE base_id=? GROUP BY table_id", (base_id,))}
-    facts = {}
+    facts, chosen = {}, cx.stored_map(conn, base_id)
     for r in conn.execute("SELECT field_id, number_precision, currency_symbol, linked_table_id, prefers_single_record_link FROM airtable_fields WHERE base_id=?", (base_id,)):
-        facts[r[0]] = {"precision": r[1], "currency_symbol": r[2], "linked_table_id": r[3], "single": r[4] == 1}
+        facts[r[0]] = {"precision": r[1], "currency_symbol": r[2], "linked_table_id": r[3], "single": cx.effective(chosen.get(r[0]), r[4]) == cx.SINGLE}
     return {"review": rv, "choices": choices, "record_counts": counts, "field_facts": facts}
 
 

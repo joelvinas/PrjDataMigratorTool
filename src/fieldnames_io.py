@@ -15,6 +15,7 @@ Import CSV headers (case does not matter): field_id, base_id (optional), old_nam
   new_dataType    the target Workfront data type, carried into the report
 """
 import argparse, csv, io, os, pathlib, re, sqlite3, sys
+import connection as cx
 import datatypes as dt
 import fielddesc as fd
 import fieldnames as fn
@@ -25,9 +26,13 @@ COLUMNS = ("field_id", "old_name", "new_name", "new_label", "old_datatype", "new
 # new_dataType (or planning_data_type) is the Planning type; the Core dataType and displayType are two columns because the Core API needs both.
 HEADERS = {"field_id": ("fieldid",), "old_name": ("oldname",), "base_id": ("baseid",), "old_datatype": ("olddatatype",), "new_name": ("newname",),
            "planning_name": ("planningname",), "core_name": ("corename",), "new_label": ("newlabel", "corelabel"),
-           "planning_type": ("newdatatype", "planningdatatype", "planningtargettype"), "core_type": ("coredatatype", "coretargettype"), "core_display": ("coredisplaytype",)}
-TEMPLATE_HEADER = ("field_id", "old_name", "old_dataType", "planning_name", "core_name", "core_label", "planning_data_type", "core_data_type", "core_display_type")
-TEMPLATE_ROW = ("fldEXAMPLE0000000", "Example field (DELETE THIS ROW)", "singleSelect", "Example Planning Name", "Example Core Name", "Example Core Label", "single-select", "TEXT", "SLCT")
+           "planning_type": ("newdatatype", "planningdatatype", "planningtargettype"), "core_type": ("coredatatype", "coretargettype"), "core_display": ("coredisplaytype",),
+           "connection": ("connectiontype", "planningconnectiontype")}
+# table_name and table_id are in the export for the person's own tracking only. They are NOT in HEADERS on purpose: the import never reads them (every row is keyed by field_id).
+TEMPLATE_HEADER = ("table_name", "table_id", "field_id", "old_name", "old_dataType", "planning_name", "core_name", "core_label", "planning_data_type", "core_data_type", "core_display_type",
+                   "connection_type")
+TEMPLATE_ROW = ("Example table", "tblEXAMPLE0000000", "fldEXAMPLE0000000", "Example field (DELETE THIS ROW)", "singleSelect", "Example Planning Name", "Example Core Name", "Example Core Label",
+                "single-select", "TEXT", "SLCT", "")
 EXAMPLE_PREFIX = "fldexample"
 
 
@@ -53,8 +58,9 @@ def export_csv(*review_fields_by_base):
         return (tr.get("approved_name") if tr.get("status") == "approved" else None) or tr.get("candidate") or ""
     live = ((f for f in fields if not f.get("abandoned") and not f.get("consolidated")) for fields in review_fields_by_base)
     for f in (f for mine in live for f in sorted(mine, key=lambda f: ((f.get("table_name") or "").casefold(), (f.get("original") or "").casefold(), f["field_id"]))):
-        w.writerow((f["field_id"], f.get("original") or "", f.get("data_type") or "", name(f, "planning_name"), name(f, "core_name"), name(f, "core_label"),
-                    f.get("target_type") or "", f.get("core_target_type") or "", f.get("core_display_type") or ""))
+        conn_type = (f.get("connection") or {}).get("value") or ""         # only a field whose Planning type is reference has one
+        w.writerow((f.get("table_name") or "", f.get("table_id") or "", f["field_id"], f.get("original") or "", f.get("data_type") or "", name(f, "planning_name"), name(f, "core_name"),
+                    name(f, "core_label"), f.get("target_type") or "", f.get("core_target_type") or "", f.get("core_display_type") or "", conn_type))
     return "﻿" + out.getvalue()
 
 
@@ -76,8 +82,9 @@ def _norm_type(s):
 
 
 def parse_import(text, db_fields, other_base_ids=(), base_id=None):
-    """Match the spreadsheet to the database. Returns {manual, target_types, core_types, problems, rows}.
-    manual {field_id: {planning_name, core_name, core_label}}; target_types {field_id: Planning type}; core_types {field_id: (dataType, displayType)}. A type is kept
+    """Match the spreadsheet to the database. Returns {manual, target_types, core_types, connections, problems, rows}.
+    manual {field_id: {planning_name, core_name, core_label}}; target_types {field_id: Planning type}; core_types {field_id: (dataType, displayType)}; connections {field_id: 'single' | 'multiple'} (a blank cell means no instruction: the default derived from Airtable
+    stays). The table_name and table_id columns of the export are never read. A type is kept
     only when it is on its list (src/datatypes.py): anything else is reported and not stored, and a Core type needs BOTH values.
     A row is matched on field_id first; only when the ID is blank or not in this base is the name used, compared after trimming spaces at both
     ends and only when exactly one field has that trimmed name (an ambiguous name is reported, never guessed). Nothing is renamed: the database
@@ -90,7 +97,7 @@ def parse_import(text, db_fields, other_base_ids=(), base_id=None):
     for f in db_fields:
         by_name.setdefault((f["field_name"] or "").strip(), []).append(f["field_id"])
     other = set(other_base_ids)
-    problems, manual, target_types, core_types, seen = [], {}, {}, {}, set()
+    problems, manual, target_types, core_types, connections, seen = [], {}, {}, {}, {}, set()
     def prob(kind, sev, fid, detail):
         problems.append({"kind": kind, "severity": sev, "field_id": fid or "", "detail": detail})
     reader = csv.DictReader(io.StringIO(text, newline=""))
@@ -98,7 +105,7 @@ def parse_import(text, db_fields, other_base_ids=(), base_id=None):
     cols = {k: heads[a] for k, names in HEADERS.items() for a in names if a in heads}
     if "field_id" not in cols:
         prob("MISSING_COLUMN", "error", "", "The file has no field_id column; nothing was imported.")
-        return {"manual": {}, "target_types": {}, "core_types": {}, "problems": problems, "rows": 0}
+        return {"manual": {}, "target_types": {}, "core_types": {}, "connections": {}, "problems": problems, "rows": 0}
     if not ({"new_name", "planning_name", "core_name"} & set(cols)):
         prob("MISSING_COLUMN", "warn", "", "No new_name column (or planning_name and core_name).")
     if "new_label" not in cols:
@@ -162,6 +169,12 @@ def parse_import(text, db_fields, other_base_ids=(), base_id=None):
             else:
                 prob("NEW_TYPE_NOT_ON_LIST", "warn", fid, "The Planning data type '%s' is not a Workfront Planning data type (%s), so no type was stored for this field; set it on the Data types page."
                      % (get(row, "planning_type"), ", ".join(dt.PLANNING_TYPES)))
+        wanted_conn = get(row, "connection")
+        if wanted_conn:
+            if cx.clean(wanted_conn) in cx.VALUES:
+                connections[fid] = cx.clean(wanted_conn)
+            else:
+                prob("CONNECTION_NOT_ON_LIST", "warn", fid, "The connection type '%s' is not 'single' or 'multiple', so none was stored for this field." % wanted_conn)
         cd, cp = get(row, "core_type"), get(row, "core_display")
         if cd or cp:
             pair = dt.core_pair(cd, cp)
@@ -177,7 +190,7 @@ def parse_import(text, db_fields, other_base_ids=(), base_id=None):
         prob("MISSING_FROM_IMPORT", "warn", fid, "%s is in the database but not in the spreadsheet." % nr.ref(by_id[fid]["field_name"], fid))
     if other_rows:
         prob("OTHER_BASE", "info", "", "%d row%s belong%s to another base and %s ignored." % (other_rows, "" if other_rows == 1 else "s", "s" if other_rows == 1 else "", "was" if other_rows == 1 else "were"))
-    return {"manual": manual, "target_types": target_types, "core_types": core_types, "problems": problems, "rows": len(seen)}
+    return {"manual": manual, "target_types": target_types, "core_types": core_types, "connections": connections, "problems": problems, "rows": len(seen)}
 
 
 def load_db(path, base_id):
