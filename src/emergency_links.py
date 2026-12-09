@@ -157,8 +157,10 @@ def _row(f, cat, chosen=None):
             "status": "", "reason": "", "reference_field_id": "", "sent_name": "", "single": cx.effective((chosen or {}).get(f["field_id"]), f.get("prefers_single_record_link")) == cx.SINGLE, "log_span": None}
 
 
-def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, progress=None, should_stop=None, batch=None, reader=rl.read_extract):
-    """One links run for one table. send False only counts (no Workfront call is made). Returns the result dict the page shows and the reports are made from."""
+def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, progress=None, should_stop=None, batch=None, reader=rl.read_extract, keep=None):
+    """One links run for one table. send False only counts (no Workfront call is made). Returns the result dict the page shows and the reports are made from.
+    `keep` (a dict, memory only) is filled by a real send with what diagnosing the failed links needs: the record type, the link fields that have a Planning reference field (names and IDs)
+    and the full list of failed records (Airtable record IDs, a short reason, the link fields the update carried). No value is in it."""
     progress = progress or (lambda p: None)
     stop = should_stop or (lambda: False)
     schema = em.load_schema(conn, base_id, table_id)
@@ -279,7 +281,7 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
                     res["notes"].append("%d record(s) had finished their links while a link field was left out (its table was out of scope); they were reopened so the new reference "
                                         "field's links are set." % c["records_reopened"])
         if doc is not None:
-            _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ctx, tr, send, res, by_target, progress, stop, batch)
+            _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ctx, tr, send, res, by_target, progress, stop, batch, keep)
     for t, w in sorted(by_target.items(), key=lambda kv: (kv[1]["table_name"].lower(), kv[0])):
         w["records"] = len(w.pop("record_ids"))
         w["registered"], w["loaded"] = _loaded_counts(conn, t, env.name, ctx.ws)
@@ -287,6 +289,11 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
         res["waiting_by_table"].append(w)
     res["finished_at"] = em.utc_now()
     res["call_count"] = len(calls.entries)
+    if keep is not None and send:
+        keep.update(base_id=base_id, table_id=table_id, table_name=schema["table_name"], stage=ctx.stage, workspace_id=ctx.ws, record_type=rt_id,
+                    fields=[{"field_id": r["field_id"], "field_name": r["field_name"], "reference_field_id": w, "target_table_id": r["target_table_id"],
+                             "target_table_name": r["target_table_name"], "single": r["single"]} for r, w in sorted(active, key=lambda x: (x[0]["field_name"].lower(), x[0]["field_id"])) if w],
+                    inactive_field_ids=sorted(r["field_id"] for r in inactive), failures=keep.get("failures", []))
     return res
 
 
@@ -315,7 +322,7 @@ def reopen_for_new_fields(conn, base_id, table_id, doc, field_ids, env_name, ws)
     return n
 
 
-def _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ctx, tr, send, res, by_target, progress, stop, batch):
+def _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ctx, tr, send, res, by_target, progress, stop, batch, keep=None):
     c, env = res["counts"], ctx.env
     by_id = {r.get("id"): r for r in doc["records"] if isinstance(r, dict)}
     done_records = {r[0] for r in conn.execute("SELECT source_record_uid FROM record_pass_markers WHERE pass='records' AND environment=? AND workspace_key=?", (env.name, ctx.ws or ""))}
@@ -402,6 +409,8 @@ def _set_links(conn, base_id, table_id, doc, rt_id, fields, active, inactive, ct
         progress({"phase": "links", "done": n, "total": len(batches), "item": "records"})
     for x in res["failures"]:                              # a refused update names the link fields it carried; Planning refuses the record as a whole, so it cannot say which one
         x.setdefault("fields", sent_fields.get(x["record_id"], []))
+    if keep is not None:
+        keep["failures"] = [dict(x, fields=list(x.get("fields") or [])) for x in sorted(res["failures"], key=lambda x: x["record_id"])]
     res["failures"] = res["failures"][:200]
     res["waiting_by_field"] = sorted(by_field.values(), key=lambda f: (f["field_name"].lower(), f["field_id"]))
 
