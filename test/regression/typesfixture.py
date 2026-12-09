@@ -25,6 +25,13 @@ def apply_lookup_migration(conn):
     conn.commit()
 
 
+def apply_connection_migration(conn):
+    """Apply draft migration 034 (field_names.planning_connection) to a database built from DatabaseSchemaLibrary.sql, which does not hold it until the owner has applied it live."""
+    if "planning_connection" not in {r[1] for r in conn.execute("PRAGMA table_info(field_names)")}:
+        conn.executescript(open(os.path.join(SQL, "migration_034_add_planning_connection.sql"), encoding="utf-8").read())
+    conn.commit()
+
+
 def fill_defaults(conn, base_id, actor="JV"):
     """Apply the default Planning and Core types to every field that has no valid one. Returns {system: changed}."""
     apply_migrations(conn)
@@ -39,6 +46,8 @@ def strip_drafts(conn):
         conn.execute('DROP TABLE IF EXISTS "%s"' % t)
     if "implemented_planning_type" in {r[1] for r in conn.execute("PRAGMA table_info(emergency_field_results)")}:
         conn.execute("ALTER TABLE emergency_field_results DROP COLUMN implemented_planning_type")
+    if "planning_connection" in {r[1] for r in conn.execute("PRAGMA table_info(field_names)")}:
+        conn.execute("ALTER TABLE field_names DROP COLUMN planning_connection")
     if "core_display_type" in {r[1] for r in conn.execute("PRAGMA table_info(field_names)")}:
         conn.execute("ALTER TABLE field_names DROP COLUMN core_display_type")
     conn.commit()

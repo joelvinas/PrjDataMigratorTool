@@ -215,7 +215,8 @@ exp = fio.export_csv([
     {"field_id": "fX", "original": "Gone", "table_name": "T", "data_type": "number", "abandoned": True, "targets": {}}])
 erows = list(csv.reader(io.StringIO(exp.lstrip("﻿"))))
 check("export has the template header", tuple(erows[0]) == fio.TEMPLATE_HEADER)
-check("export is sorted and skips abandoned fields", [r[0] for r in erows[1:]] == ["fA", "fB"], erows)
+check("export is sorted and skips abandoned fields", [r[2] for r in erows[1:]] == ["fA", "fB"], erows)
 check("export uses the approved name, else the candidate, and the stored types",
-      erows[2][3] == "Beta Done" and erows[2][4] == "Beta" and erows[2][6:] == ["number", "NUMBER", "NUMB"] and erows[1][6:] == ["", "", ""], erows)
+      erows[2][5] == "Beta Done" and erows[2][6] == "Beta" and erows[2][8:11] == ["number", "NUMBER", "NUMB"] and erows[1][8:11] == ["", "", ""]
+      and erows[2][:2] == ["T", ""] and erows[2][11] == "", erows)
 sys.exit(0 if ok else 1)

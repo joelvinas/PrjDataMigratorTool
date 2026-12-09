@@ -9,7 +9,7 @@ Schema only: no record value is read or written.
 import os
 
 SQL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sql")
-FILES = {21: "migration_021_add_data_type_mapping.sql", 22: "migration_022_add_core_display_type.sql", 23: "migration_023_add_rule_text_and_new_types.sql", 24: "migration_024_add_lookup_lists.sql", 25: "migration_025_add_emergency_field_results.sql", 26: "migration_026_add_core_field_crosswalk.sql", 27: "migration_027_add_calculated_fields.sql", 28: "migration_028_add_calc_valid_forms.sql", 29: "migration_029_add_rekey_decisions.sql", 30: "migration_030_add_link_results.sql", 31: "migration_031_add_orchestrator_ledger.sql", 32: "migration_032_add_prune_ledger.sql", 33: "migration_033_add_recalc_decisions.sql"}
+FILES = {21: "migration_021_add_data_type_mapping.sql", 22: "migration_022_add_core_display_type.sql", 23: "migration_023_add_rule_text_and_new_types.sql", 24: "migration_024_add_lookup_lists.sql", 25: "migration_025_add_emergency_field_results.sql", 26: "migration_026_add_core_field_crosswalk.sql", 27: "migration_027_add_calculated_fields.sql", 28: "migration_028_add_calc_valid_forms.sql", 29: "migration_029_add_rekey_decisions.sql", 30: "migration_030_add_link_results.sql", 31: "migration_031_add_orchestrator_ledger.sql", 32: "migration_032_add_prune_ledger.sql", 33: "migration_033_add_recalc_decisions.sql", 34: "migration_034_add_planning_connection.sql"}
 TABLES_024 = ("lookup_lists", "field_lookup_decisions", "lookup_list_events")
 TABLES_025 = ("emergency_field_results",)
 TABLES_026 = ("core_field_crosswalk",)
@@ -77,6 +77,8 @@ def pending(conn):
         m = [t for t in tables if t not in have]
         if m:
             out.append({"migration": n, "missing": m})
+    if "field_names" in have and "planning_connection" not in _columns(conn, "field_names"):
+        out.append({"migration": 34, "missing": ["field_names.planning_connection"]})
     return out
 
 
@@ -187,6 +189,11 @@ def apply(conn):
         run(32)
     if 33 in todo:
         run(33)
+    if 34 in todo:   # its one ALTER TABLE ADD COLUMN cannot be repeated, so it runs only while the column is missing
+        if "planning_connection" not in _columns(conn, "field_names"):
+            run(34)
+        else:
+            ran.append(34)
     conn.commit()
     seed(conn)   # a database built from the library has the tables but not the default mapping rows or the view
     return ran

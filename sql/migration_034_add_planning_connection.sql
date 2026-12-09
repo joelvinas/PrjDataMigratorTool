@@ -1,0 +1,21 @@
+-- Migration 034 (applied by the owner and folded in on 8 December 2026): the connection type of a Planning reference field.
+-- Adds ONE nullable column to ONE table. Additive only: nothing is renamed or dropped.
+--
+-- Why: an Airtable "link to another record" field becomes a Planning field of type "reference", and a reference field has a yes/no option, "multiple" (true = many records
+-- can be connected, false = one). An Airtable link can be limited to one record, so a link field must be able to become either kind. The default is derived each time from
+-- airtable_fields.prefers_single_record_link (1 = single, otherwise multiple); this column holds only what a person chose (or imported from the names and types CSV).
+-- The column lives in field_names (the person's decisions about a field), not in airtable_fields, because a schema re-ingest rewrites airtable_fields.
+--
+--   NULL       no decision: the default derived from Airtable is used
+--   'single'   the reference field is created with multiple = false
+--   'multiple' the reference field is created with multiple = true
+--
+-- It only matters when field_names.target_type is 'reference'; for every other type the value is ignored and never shown or sent. Who, when and why go to the existing
+-- data_type_events history (system 'planning', new_type 'reference', new_display_type = the connection type), so no table is added.
+--
+-- It is folded into DatabaseSchemaLibrary.sql and the embedded DDL in server.py (a new database has the column) and handled for older databases by src/draftmigrations.py,
+-- which sql/apply_migrations.py and the Setup page's update button use. On a database without the column the Data types page shows the default and says the choice cannot be saved.
+--
+-- ADD COLUMN cannot be repeated, so run it once (check PRAGMA table_info(field_names) first). Back the database up before applying.
+
+ALTER TABLE field_names ADD COLUMN planning_connection TEXT CHECK(planning_connection IN ('single', 'multiple'));

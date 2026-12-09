@@ -430,6 +430,7 @@ CREATE TABLE field_names (
     target_type TEXT,                 -- target Workfront data type
     core_target_type TEXT,            -- the Workfront Core data type (migration 012); target_type is the Planning data type
     core_display_type TEXT,           -- the Workfront Core displayType (migration 022); core_target_type is the dataType
+    planning_connection TEXT CHECK(planning_connection IN ('single', 'multiple')),   -- a reference field's connection type (migration 034); NULL = use the default from Airtable
     planning_name_verdict TEXT,       -- cache of the last validation: PASS, AUTO_FIXABLE or NEEDS_HUMAN (always recomputable)
     core_name_verdict TEXT,
     core_label_verdict TEXT,
@@ -5392,6 +5393,25 @@ def api_datatypes_apply(body):
         return dict(r, review=_names(types_store.review, conn, base))
 
 
+def api_datatypes_connection(body):
+    """Set the connection type (single or multiple) of reference fields, with who and why. The reply carries the warnings for the fields set to single."""
+    with db() as conn:
+        base = _names_base(body)
+        r = _names(types_store.set_connection, conn, base, body.get("actor"), body.get("reason"), body.get("changes"))
+        return dict(r, review=_names(types_store.review, conn, base), warnings=_connection_warnings(conn, base))
+
+
+def api_datatypes_connection_warnings(q):
+    """For each reference field set to single: does a saved record hold a cell with more than one linked record? Counts only; nothing blocks a save."""
+    base = _names_base(q)
+    with db() as conn:
+        return {"base_id": base, "warnings": _connection_warnings(conn, base)}
+
+
+def _connection_warnings(conn, base):
+    return _names(types_store.connection_warnings, conn, base, lambda table_id: recordload.read_extract(extract_dir(), base, table_id))
+
+
 def api_datatypes_default(body):
     with db() as conn:
         base = _names_base(body)
@@ -8153,7 +8173,7 @@ GET_ROUTES = {"/api/status": api_status, "/api/fieldselect/setup": api_fieldsele
               "/api/automations/usage": api_automations_usage, "/api/automations/report.html": api_auto_report_html,
               "/api/automations/report.mhtml": api_auto_report_mhtml, "/api/automations/report/status": api_auto_report_status,
               "/api/export/automation_usage.csv": api_export_automation_usage, "/api/export/automation_links.csv": api_export_automation_links,
-              "/api/names/review": api_names_review, "/api/datatypes/review": api_datatypes_review, "/api/lookups/review": api_lookups_review, "/api/names/report": api_names_report,
+              "/api/names/review": api_names_review, "/api/datatypes/review": api_datatypes_review, "/api/datatypes/connection-warnings": api_datatypes_connection_warnings, "/api/lookups/review": api_lookups_review, "/api/names/report": api_names_report,
               "/api/names/import-template.csv": api_names_import_template, "/api/names/export.csv": api_names_export,"/api/names/report.html": api_names_report_html, "/api/names/report.mhtml": api_names_report_mhtml,
               "/api/corefields/setup": api_corefields_setup, "/api/corefields/state": api_corefields_state, "/api/corefields/template.csv": api_corefields_template,
               "/api/corefields/crosswalk.csv": api_corefields_crosswalk, "/api/corefields/report": api_corefields_report,
@@ -8170,7 +8190,7 @@ POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_creat
                "/api/emergency/start": api_emergency_start, "/api/emergency/links": api_emergency_links, "/api/emergency/diagnose": api_emergency_diagnose, "/api/emergency/reset": api_emergency_reset, "/api/emergency/flush": api_emergency_flush, "/api/emergency/forget": api_emergency_forget, "/api/emergency/cancel": api_emergency_cancel, "/api/prune/workspace": api_prune_workspace, "/api/prune/audit": api_prune_audit, "/api/prune/run": api_prune_run, "/api/prune/recalc": api_prune_recalc, "/api/prune/recalc/save": api_prune_recalc_save, "/api/runall/workspace": api_runall_workspace, "/api/runall/start": api_runall_start, "/api/runall/resume": api_runall_resume, "/api/runall/cancel": api_runall_cancel, "/api/runall/end": api_runall_end, "/api/runall/retry": api_runall_retry, "/api/runall/abandon": api_runall_abandon, "/api/runall/unabandon": api_runall_unabandon, "/api/rekey/check": api_rekey_check, "/api/fieldselect/preview": api_fieldselect_preview, "/api/fieldselect/remove": api_fieldselect_remove, "/api/fieldselect/restore": api_fieldselect_restore, "/api/fieldselect/scan": api_fieldselect_scan, "/api/rekey/run": api_rekey_run, "/api/rekey/cancel": api_rekey_cancel, "/api/extract-csv": api_extract_csv,
                "/api/forms/save": api_forms_save, "/api/forms/preview": api_forms_preview,
                "/api/automations/save": api_automations_save,
-               "/api/names/preview": api_names_preview, "/api/datatypes/apply": api_datatypes_apply, "/api/lookups/assign": api_lookups_assign, "/api/lookups/unassign": api_lookups_unassign, "/api/lookups/rename": api_lookups_rename, "/api/lookups/delete": api_lookups_delete, "/api/datatypes/default": api_datatypes_default,
+               "/api/names/preview": api_names_preview, "/api/datatypes/apply": api_datatypes_apply, "/api/lookups/assign": api_lookups_assign, "/api/lookups/unassign": api_lookups_unassign, "/api/lookups/rename": api_lookups_rename, "/api/lookups/delete": api_lookups_delete, "/api/datatypes/default": api_datatypes_default, "/api/datatypes/connection": api_datatypes_connection,
                "/api/datatypes/clear-invalid": api_datatypes_clear_invalid, "/api/names/settings": api_names_settings,
                "/api/names/tables/approve": api_names_tables_approve, "/api/names/tables/revoke": api_names_tables_revoke,
                "/api/names/tables/scope": api_names_tables_scope, "/api/names/descriptions": api_names_descriptions,

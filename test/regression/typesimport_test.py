@@ -18,8 +18,8 @@ def check(n, c, x=""):
 # ---- the template
 t = fio.template_csv()
 rows = list(csv.reader(io.StringIO(t.lstrip("﻿"))))
-check("the template opens in Excel (BOM), has the header and exactly ONE data row", t.startswith("﻿") and len(rows) == 2 and len(rows[0]) == len(rows[1]) == 9, rows)
-check("the example row is obviously dummy and uses values on the lists", rows[1][0].startswith("fldEXAMPLE") and "DELETE THIS ROW" in rows[1][1] and rows[1][6:] == ["single-select", "TEXT", "SLCT"])
+check("the template opens in Excel (BOM), has the header and exactly ONE data row", t.startswith("﻿") and len(rows) == 2 and len(rows[0]) == len(rows[1]) == 12 and rows[0][:3] == ["table_name", "table_id", "field_id"], rows)
+check("the example row is obviously dummy and uses values on the lists", rows[1][2].startswith("fldEXAMPLE") and "DELETE THIS ROW" in rows[1][3] and rows[1][8:] == ["single-select", "TEXT", "SLCT", ""])
 imp = fio.parse_import(t, [{"field_id": "f1", "field_name": "A", "table_name": "T", "data_type": "singleLineText"}], [], "appX")
 check("the example row is skipped with a note, not reported as an unknown field", imp["rows"] == 0 and "TEMPLATE_EXAMPLE_ROW" in [p["kind"] for p in imp["problems"]] and not any(p["kind"] in ("UNMATCHED_ID", "BLANK_FIELD_ID") for p in imp["problems"]), imp["problems"])
 

@@ -23,6 +23,7 @@ Rules kept (CLAUDE.md): a record VALUE is read from the saved file in memory onl
 counts and error codes. Every Workfront call goes through planningtransport over workfronthttp. Deterministic: sorted tables, fields and records."""
 import sqlite3
 
+import connection as cx
 import emergency as em
 import linkdirections as ld
 import loadrun as lr
@@ -151,9 +152,9 @@ def revisit(conn, base_id, table_id, env_name, ws):
 
 
 # ------------------------------------------------------------------ the run
-def _row(f, cat):
+def _row(f, cat, chosen=None):
     return {"field_id": f["field_id"], "field_name": f["field_name"], "target_table_id": f["linked_table_id"], "target_table_name": cat.tables.get(f["linked_table_id"], f["linked_table_id"]),
-            "status": "", "reason": "", "reference_field_id": "", "sent_name": "", "single": f.get("prefers_single_record_link") == 1, "log_span": None}
+            "status": "", "reason": "", "reference_field_id": "", "sent_name": "", "single": cx.effective((chosen or {}).get(f["field_id"]), f.get("prefers_single_record_link")) == cx.SINGLE, "log_span": None}
 
 
 def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, progress=None, should_stop=None, batch=None, reader=rl.read_extract):
@@ -178,6 +179,7 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
     holds = em.link_holds(cat, table_id)
     res["held_back"] = [dict(h, field_id=fid, field_name=cat.f[fid]["field_name"]) for fid, h in sorted(holds.items(), key=lambda kv: (cat.f[kv[0]]["field_name"].lower(), kv[0]))]
     states = _directions(conn)
+    chosen_connection = cx.stored_map(conn, base_id)       # a person's single or multiple choice; the Airtable setting is the default
     scoped = cat.out_of_scope
     fields = [f for f in link_fields(schema) if f["field_id"] not in scoped]          # out of scope by proxy: left out before the direction check
     res["out_of_scope"] = [i for i in sc.of_table(scoped, table_id) if i["kind"] == "link"]
@@ -204,7 +206,7 @@ def run_links(conn, base_id, table_id, ctx, tr, extract_dir, calls, send=True, p
         if stop():
             res["cancelled"] = True
             break
-        row = _row(f, cat)
+        row = _row(f, cat, chosen_connection)
         res["reference_fields"].append(row)
         fid, tgt = f["field_id"], f["linked_table_id"]
         calls.field_id = fid

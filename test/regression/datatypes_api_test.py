@@ -42,13 +42,13 @@ check("a bad base ID is refused", get("/api/datatypes/review?base_id=nope")[0] =
 
 # ---- connecting only reports; the update endpoint (the Setup button) is the one thing that backs up and applies; the script does the same from the command line
 import subprocess, re, glob
-ALL = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33]
+ALL = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]
 s, r = post("/api/db/connect", {"path": "datatypes_api.db"})
 check("connect on an older database changes nothing: not ready, every migration pending, no backup", s == 200 and r["ready"] is False and [p["migration"] for p in r["pending_migrations"]] == ALL
       and "applied_migrations" not in r and "backup_file" not in r and not glob.glob("backups/*.db") and "update button" in r["pending_message"], (r.get("pending_message"), glob.glob("backups/*.db")))
 s, r = post("/api/db/update", {"path": "datatypes_api.db"})
 _bk = r.get("backup_file") or ""
-check("the update backs the database up first, in backups/, named to the second, then applies 021 to 033", s == 200 and r["ready"] is True and r["applied_migrations"] == ALL and r["pending_migrations"] == []
+check("the update backs the database up first, in backups/, named to the second, then applies 021 to 034", s == 200 and r["ready"] is True and r["applied_migrations"] == ALL and r["pending_migrations"] == []
       and re.search(r"datatypes_api_before_update_\d{8}_\d{6}\.db$", _bk) and os.path.isfile(_bk) and os.path.basename(os.path.dirname(_bk)) == "backups", (r.get("applied_migrations"), _bk))
 check("the copy is a readable database from before the update", not sqlite3.connect(_bk).execute("select 1 from sqlite_master where name='prune_runs'").fetchone())
 s, r = post("/api/db/update", {"path": "datatypes_api.db"})
@@ -56,7 +56,7 @@ check("updating an up-to-date database applies nothing and makes no backup", s =
 s, e = post("/api/db/update", {"path": "no_such.db"}); check("updating a file that does not exist is refused", s == 400, e)
 _c = sqlite3.connect("datatypes_api.db"); tf.strip_drafts(_c); _c.close()
 p = subprocess.run([sys.executable, os.path.join("sql", "apply_migrations.py"), "datatypes_api.db"], capture_output=True, text=True)
-check("the script applies 021 to 033", p.returncode == 0 and "021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033" in p.stdout, p.stdout + p.stderr)
+check("the script applies 021 to 034", p.returncode == 0 and "021, 022, 023, 024, 025, 026, 027, 028, 029, 030, 031, 032, 033, 034" in p.stdout, p.stdout + p.stderr)
 s, r = post("/api/db/connect", {"path": "datatypes_api.db"})
 check("after the script nothing is pending and the database is ready", r["ready"] is True and r["pending_migrations"] == [] and r["pending_message"] == "", r.get("pending_message"))
 p = subprocess.run([sys.executable, os.path.join("sql", "apply_migrations.py"), "datatypes_api.db"], capture_output=True, text=True)
@@ -98,7 +98,7 @@ c.close()
 # ---- the names-and-types importer: the template, and held conflicts
 s, d, h = raw("GET", "/api/names/import-template.csv")
 lines = d.decode("utf-8-sig").splitlines()
-check("the template downloads as a CSV with the header and one example row", s == 200 and "csv" in h["Content-Type"] and "attachment" in h["Content-Disposition"] and len(lines) == 2 and lines[1].startswith("fldEXAMPLE"), lines)
+check("the template downloads as a CSV with the header and one example row", s == 200 and "csv" in h["Content-Type"] and "attachment" in h["Content-Disposition"] and len(lines) == 2 and lines[0].startswith("table_name,table_id,field_id,") and lines[1].split(",")[2].startswith("fldEXAMPLE"), lines)
 s2, dn, h2 = raw("GET", "/names"); check("the Names page links the template and explains held values", b"import-template.csv" in dn and b"reported and held" in dn)
 import base64
 body = "\r\n".join(["field_id,old_name,planning_name,core_name,core_label,planning_data_type,core_data_type,core_display_type", "fldD01,Order Name,Order Title,Order Title,Order Title,long-text,TEXT,TEXT", "fldEXAMPLE0000000,x,x,x,x,text,TEXT,TEXT", ""])
