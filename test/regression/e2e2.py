@@ -75,7 +75,10 @@ st,r=call("POST","/api/schema/ingest",{"base_id":"appNoSuchBase01","source":"api
 c=sqlite3.connect("t.db"); rows=c.execute("select attempt,http_status,success,endpoint,error_message from api_call_log where purpose='schema_fetch' order by call_id").fetchall(); print(rows)
 check("404 logged once (no retry)", sum(1 for x in rows if x[1]==404)==1 and "token" not in json.dumps(rows).lower().replace("tokens","")); c.close()
 
-# profiling
+# profiling (migration 035 applied by hand first, as the owner does: the profile keeps the longest text value)
+c=sqlite3.connect("t.db")
+if "max_length" not in [r[1] for r in c.execute("PRAGMA table_info(airtable_fields)")]: c.executescript(open("sql/migration_035_add_field_max_length.sql",encoding="utf-8").read())
+c.commit(); c.close()
 t0=time.time()
 st,r=call("POST","/api/profile/start",{"scope":"base","base_id":"appSampleBase001","cap":50000}); check("profile start", st==200, r)
 st2,r2=call("POST","/api/profile/start",{"scope":"all"}); check("second start rejected while running", st2==400 and "already" in r2["error"], r2)
@@ -105,6 +108,12 @@ def exp(fid, ftype):
 for f in tab["fields"]:
     n,cd=exp(f["id"],f["type"]); x=R[f["id"]]
     check("Customers.%s null=%d card=%d"%(f["name"],n,cd), x["row_count"]==250 and x["null_count"]==n and x["cardinality"]==cd, x)
+TEXTISH=("singleLineText","email","url","phoneNumber","multilineText","richText")
+for f in tab["fields"]:
+    lens=[len(r["fields"][f["id"]]) for r in recs if isinstance(r["fields"].get(f["id"]),str)]
+    want=(max(lens) if lens else 0) if f["type"] in TEXTISH else None
+    check("Customers.%s max_length=%s"%(f["name"],want), R[f["id"]]["max_length"]==want, R[f["id"]])
+check("no record value in the profile reply", all(isinstance(x["max_length"],(int,type(None))) for x in res["rows"]))
 check("checkbox never null, 2 distinct", R["fldCustActive01"]["null_count"]==0 and R["fldCustActive01"]["cardinality"]==2)
 st,res=call("GET","/api/profile/results?table_id=tblOrders000001"); R2={x["field_id"]:x for x in res["rows"]}
 check("zero counted as real value (Total)", R2["fldOrdTotal0001"]["null_count"]==0, R2["fldOrdTotal0001"])

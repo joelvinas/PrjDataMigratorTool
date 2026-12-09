@@ -327,7 +327,8 @@ function fieldMatches(f) {
 function presenceCell(f) {
   const p = f.presence;
   const bits = [p.populated + " with values", p.null_count + " empty", "cardinality " + p.cardinality_display];
-  return el("td", {}, el("div", { text: f.data_type }), el("div", { class: "hint", text: bits.join(" · ") }), p.profiled ? null : tag("not profiled", "stale"),
+  if (p.max_length !== null && p.max_length !== undefined) bits.push("longest " + p.max_length + " characters");
+  return el("td", {}, el("div", { text: f.data_type }), el("div", { class: "hint", text: bits.join(" · ") }), p.length_hint ? el("div", { class: "hint" }, richText("Suggestion: " + p.length_hint.text)) : null, p.profiled ? null : tag("not profiled", "stale"),
     f.target_type ? el("div", { class: "hint", text: "target: " + f.target_type }) : null);
 }
 

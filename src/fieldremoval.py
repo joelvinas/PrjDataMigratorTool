@@ -282,7 +282,7 @@ def overview(conn, base_id):
         f = cat.f[i]
         pr = ctx.profile.get(i, {})
         p = ctx.partner(i)
-        row = dict(_short(cat, i), rows=pr.get("row_count"), populated=pr.get("populated"), profiled=bool(pr.get("profiled")), primary=i in ctx.primary, grouped=i in ctx.grouped,
+        row = dict(_short(cat, i), rows=pr.get("row_count"), max_length=pr.get("max_length"), length_hint=pr.get("length_hint"), populated=pr.get("populated"), profiled=bool(pr.get("profiled")), primary=i in ctx.primary, grouped=i in ctx.grouped,
                    linked_table_name=cat.tables.get(f.get("linked_table_id") or "", "") if f["data_type"] == LINK else "", partner=_short(cat, p) if p else None,
                    partner_removed=bool(p and p in ctx.removed), read_by=[_short(cat, x) for x in sorted(readers.get(i, ()), key=lambda i: _key(cat, i))],
                    created_in=created.get(i, []), out_by_proxy=cat.out_of_scope[i]["reason"] if i in cat.out_of_scope else None, removed=ctx.removed.get(i),

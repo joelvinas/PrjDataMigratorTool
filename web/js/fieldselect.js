@@ -39,6 +39,7 @@ function fieldRow(f) {
   if (f.linked_table_name) rel.appendChild(el("div", {}, richText("Links to " + refText(f.linked_table_name))));
   if (f.partner) rel.appendChild(el("div", { class: "hint" }, richText((f.partner_removed ? "One-way: the other side is removed, " : "Two-way with ") + fieldRefs([f.partner]))));
   if (f.read_by.length) rel.appendChild(el("div", { class: "hint" }, richText("Read by " + fieldRefs(f.read_by))));
+  if (f.length_hint) rel.appendChild(el("div", { class: "hint" }, richText("Suggestion: " + f.length_hint.text)));
   if (f.primary) rel.appendChild(el("div", { class: "hint", text: "Primary field: cannot be removed." }));
   if (f.grouped) rel.appendChild(el("div", { class: "hint", text: "In a consolidation group: dissolve it on the Field names page first." }));
   if (f.out_by_proxy) rel.appendChild(el("div", { class: "hint" }, richText(f.out_by_proxy)));

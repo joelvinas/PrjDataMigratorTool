@@ -633,7 +633,8 @@ async function loadResults() {
     if (r.cardinality_capped) card = el("span", { class: "tag cap", text: "capped (more than " + fmt(r.cardinality) + ")" });
     else card = fmt(r.cardinality);
     body.appendChild(el("tr", {}, el("td", { text: r.table_name }), el("td", {}, r.field_name, r.stale ? el("span", { class: "tag stale", text: "no longer in source" }) : ""), el("td", { text: r.data_type }),
-      el("td", { class: "num", text: fmt(r.row_count) }), el("td", { class: "num", text: fmt(r.null_count) }), el("td", { class: "num", text: r.null_pct === null ? "" : r.null_pct + "%" }), el("td", { class: "num" }, card)));
+      el("td", { class: "num", text: fmt(r.row_count) }), el("td", { class: "num", text: fmt(r.null_count) }), el("td", { class: "num", text: r.null_pct === null ? "" : r.null_pct + "%" }), el("td", { class: "num" }, card),
+      el("td", { class: "num", text: r.max_length === null || r.max_length === undefined ? "" : fmt(r.max_length) }), el("td", {}, r.length_hint ? richText(r.length_hint.text) : "")));
   });
   t.hidden = data.rows.length === 0;
 }
