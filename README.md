@@ -316,6 +316,7 @@ It adds only the columns and tables that are missing, so it is safe to run more 
 | Column | Meaning |
 |---|---|
 | `prefers_single_record_link` | `1` = the link field holds a single record (the "many-to-one" side), `0` = many, `NULL` = not a link field or not reported. |
+| `max_length` | Migration 035: the longest value of a text field, in characters (a number only). `NULL` = not measured. Over 255 on a single-line text field suggests long text; over 10,000 suggests leaving the field out (suggestions only, provisional limits). |
 | `cardinality_is_capped` | `1` = more distinct values than the cap, so `cardinality` holds the cap and means "more than this". `0` = exact. |
 | `field_description`, `is_primary_field` | The field's description, and whether it is the table's primary field (from the table's `primaryFieldId`). |
 | `options_json` | The field's complete `options` object exactly as the Metadata API returned it. This is the lossless record: if a setting has no dedicated column (or Airtable adds one later), it is still here. |
@@ -382,7 +383,7 @@ The report is built from the database each time, using the link handling selecte
 Two metadata-only CSV downloads let you check a run against an answer key or hand the numbers to the next stage.
 
 - **Load order .csv** (step 4, with a base picker): `base_id, table, table_id, load_no, depth, parent_tables, in_cycle`. `load_no` counts within the base. It uses the link handling selected in step 4.
-- **Results .csv** (step 5, uses the base and table pickers above the results grid): `base_id, table, field, field_type, row_count, null_count, cardinality, cardinality_capped`. Fields no longer in the source are left out. A capped field shows the cap and `cardinality_capped = yes`; raise the cap if you need an exact value.
+- **Results .csv** (step 5, uses the base and table pickers above the results grid): `base_id, table, field, field_type, row_count, null_count, cardinality, cardinality_capped, max_length, length_suggestion`. Fields no longer in the source are left out. A capped field shows the cap and `cardinality_capped = yes`; raise the cap if you need an exact value.
 
 Profile CSV downloads are named `{Base}_{Table}_Profile_{date}.csv`, using the base or table ID you selected, or `Bases` / `Tables` for all (for example `Bases_Tables_Profile_20261108-1840.csv`). Every base dropdown shows `Name - ID`; the list of bases comes from the database, and the name comes from `config.json` when it has one (the database stores base IDs only).
 

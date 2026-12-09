@@ -24,6 +24,7 @@ import re
 import unicodedata
 
 import emojitext
+import fieldlength as fl
 import namedrefs as nr
 from collections import OrderedDict, defaultdict, namedtuple
 
@@ -469,6 +470,7 @@ def presence(f):
         why = "has values"
     return {"data_type": f.get("data_type"), "row_count": rc, "populated": populated, "null_count": nc,
             "cardinality": card, "cardinality_display": ("{:,}+".format(card) if capped else "{:,}".format(card)),
+            "max_length": f.get("max_length"), "length_hint": fl.hint(f.get("field_name"), f.get("field_id"), f.get("data_type"), f.get("result_type"), f.get("max_length")),
             "profiled": bool(profiled), "can_abandon": bool(profiled) and populated == 0 and f.get("data_type") != "checkbox",
             "abandon_blocked_because": why}
 

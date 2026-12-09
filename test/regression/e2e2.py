@@ -75,7 +75,10 @@ st,r=call("POST","/api/schema/ingest",{"base_id":"appNoSuchBase01","source":"api
 c=sqlite3.connect("t.db"); rows=c.execute("select attempt,http_status,success,endpoint,error_message from api_call_log where purpose='schema_fetch' order by call_id").fetchall(); print(rows)
 check("404 logged once (no retry)", sum(1 for x in rows if x[1]==404)==1 and "token" not in json.dumps(rows).lower().replace("tokens","")); c.close()
 
-# profiling
+# profiling (migration 035 applied by hand first, as the owner does: the profile keeps the longest text value)
+c=sqlite3.connect("t.db")
+if "max_length" not in [r[1] for r in c.execute("PRAGMA table_info(airtable_fields)")]: c.executescript(open("sql/migration_035_add_field_max_length.sql",encoding="utf-8").read())
+c.commit(); c.close()
 t0=time.time()
 st,r=call("POST","/api/profile/start",{"scope":"base","base_id":"appSampleBase001","cap":50000}); check("profile start", st==200, r)
 st2,r2=call("POST","/api/profile/start",{"scope":"all"}); check("second start rejected while running", st2==400 and "already" in r2["error"], r2)
@@ -105,6 +108,12 @@ def exp(fid, ftype):
 for f in tab["fields"]:
     n,cd=exp(f["id"],f["type"]); x=R[f["id"]]
     check("Customers.%s null=%d card=%d"%(f["name"],n,cd), x["row_count"]==250 and x["null_count"]==n and x["cardinality"]==cd, x)
+TEXTISH=("singleLineText","email","url","phoneNumber","multilineText","richText")
+for f in tab["fields"]:
+    lens=[len(r["fields"][f["id"]]) for r in recs if isinstance(r["fields"].get(f["id"]),str)]
+    want=(max(lens) if lens else 0) if f["type"] in TEXTISH else None
+    check("Customers.%s max_length=%s"%(f["name"],want), R[f["id"]]["max_length"]==want, R[f["id"]])
+check("no record value in the profile reply", all(isinstance(x["max_length"],(int,type(None))) for x in res["rows"]))
 check("checkbox never null, 2 distinct", R["fldCustActive01"]["null_count"]==0 and R["fldCustActive01"]["cardinality"]==2)
 st,res=call("GET","/api/profile/results?table_id=tblOrders000001"); R2={x["field_id"]:x for x in res["rows"]}
 check("zero counted as real value (Total)", R2["fldOrdTotal0001"]["null_count"]==0, R2["fldOrdTotal0001"])
@@ -163,7 +172,7 @@ a=sqlite3.connect(":memory:"); a.executescript(orig)
 oldcols={t:[x[1] for x in a.execute('pragma table_info(%s)'%t)] for t in srv.EXPECTED_TABLES}
 changed={t for t in srv.EXPECTED_TABLES if oldcols[t]!=srv.EXPECTED_COLUMNS[t][:len(oldcols[t])] and set(oldcols[t])!=set(srv.EXPECTED_COLUMNS[t])}
 check("only airtable_fields differs and only the tables from migrations 003 to 031 are new", {x for x in srv.EXPECTED_TABLES if oldcols[x] and set(oldcols[x])!=set(srv.EXPECTED_COLUMNS[x])}=={"airtable_fields"} and {x for x in srv.EXPECTED_TABLES if not oldcols[x]}=={"airtable_tables","airtable_views","airtable_attachment_stats","form_specs","form_items","form_logic","form_links","automation_specs","automation_items","automation_logic","automation_field_refs","automation_links","field_names","table_names","name_events","table_scope","table_targets","field_groups","field_group_members","load_id_map","table_core_objects","field_relationships","option_names","option_workfront_ids","source_records","target_mappings","record_pass_markers","attachment_map","link_direction_events","field_writer_decisions","field_writer_events","table_core_parents","table_core_events","data_type_defaults","field_type_decisions","data_type_events","lookup_lists","field_lookup_decisions","lookup_list_events","emergency_field_results","core_field_crosswalk","calc_preflight_runs","calc_preflight_items","calc_formula_crosswalk","calc_push_items","calc_push_log","calc_valid_forms","rekey_decisions","orchestrator_runs","orchestrator_events","orchestrator_steps","orchestrator_retry_requests"})
-check("only the approved columns were added", set(srv.EXPECTED_COLUMNS["airtable_fields"])-set(oldcols["airtable_fields"])=={"prefers_single_record_link","cardinality_is_capped"}|set(srv.OPTION_COLUMNS) and not set(oldcols["airtable_fields"])-set(srv.EXPECTED_COLUMNS["airtable_fields"]))
+check("only the approved columns were added", set(srv.EXPECTED_COLUMNS["airtable_fields"])-set(oldcols["airtable_fields"])=={"prefers_single_record_link","cardinality_is_capped","max_length"}|set(srv.OPTION_COLUMNS) and not set(oldcols["airtable_fields"])-set(srv.EXPECTED_COLUMNS["airtable_fields"]))
 # old database: app refuses, migration fixes it, data survives
 old=sqlite3.connect("old.db"); old.executescript(orig); old.execute("insert into airtable_fields(base_id,table_id,table_name,field_id,field_name,data_type,row_count,null_count,cardinality) values('appOld00001','tblOld','Old','fldOld','F','singleLineText',7,1,3)"); old.commit(); old.close()
 st,r=call("POST","/api/db/connect",{"path":"old.db"})

@@ -71,16 +71,17 @@ def _rows(cur):
 def load_fields(conn, base_id):
     """{fields, tables} for one base. Fields no longer in the source are left out. 'profiled' = a profile_page call succeeded for the table at or
     after the field was last seen in the schema and no profile failure for the table is still open (a re-ingest means profiling again)."""
+    has_len = "max_length" in {r[1] for r in conn.execute("PRAGMA table_info(airtable_fields)")}   # migration 035
     fields = _rows(conn.execute("""
         SELECT f.field_id, f.table_id, f.table_name, f.field_name, f.data_type, f.linked_table_id, f.source_link_field_id,
-               f.row_count, f.null_count, f.cardinality, f.cardinality_is_capped,
+               f.row_count, f.null_count, f.cardinality, f.cardinality_is_capped, f.result_type, %s AS max_length,
                f.source_field_id, f.referenced_field_ids, f.field_description, f.prefers_single_record_link,
                (EXISTS(SELECT 1 FROM api_call_log a WHERE a.purpose='profile_page' AND a.success=1 AND a.table_id=f.table_id AND a.timestamp >= f.updated_at)
                 AND NOT EXISTS(SELECT 1 FROM runbook_logs r WHERE r.failing_component='profile_page:' || f.table_id AND r.status='OPEN'
                                AND r.timestamp >= f.updated_at)) AS profiled
         FROM airtable_fields f
         WHERE f.base_id=? AND f.updated_at >= (SELECT MAX(x.updated_at) FROM airtable_fields x WHERE x.base_id=f.base_id)
-        ORDER BY f.table_id, f.field_id""", (base_id,)))
+        ORDER BY f.table_id, f.field_id""" % ("f.max_length" if has_len else "NULL"), (base_id,)))
     tables = []
     if has_table(conn, "airtable_tables"):
         tables = _rows(conn.execute("SELECT table_id, base_id, table_name FROM airtable_tables WHERE base_id=? ORDER BY table_id", (base_id,)))

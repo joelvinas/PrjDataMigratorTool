@@ -14,6 +14,7 @@ Nothing is random: a batch ID is "T" plus the next event number.
 import connection as cx
 import datatypes as dt
 import fieldgroups as fgp
+import fieldlength as fl
 import fieldnames_store as fs
 import namedrefs as nr
 from fieldnames_store import StoreError
@@ -108,7 +109,8 @@ def _fields(conn, base_id):
     for f in sorted(data["fields"], key=lambda x: (x["table_name"].casefold(), x["table_id"], x["field_name"].casefold(), x["field_id"])):
         n = names.get(f["field_id"]) or {}
         out = {"field_id": f["field_id"], "table_id": f["table_id"], "table_name": f["table_name"], "field_name": f["field_name"], "airtable_type": f["data_type"],
-               "abandoned": bool(n.get("abandoned")), "consolidated": f["field_id"] in merged}
+               "abandoned": bool(n.get("abandoned")), "consolidated": f["field_id"] in merged,
+               "max_length": f.get("max_length"), "length_hint": fl.hint(f["field_name"], f["field_id"], f["data_type"], f.get("result_type"), f.get("max_length"))}
         for system in dt.SYSTEMS:
             if system == "planning":
                 cur, disp = n.get("target_type"), None

@@ -39,6 +39,7 @@ import urllib.error
 import urllib.request
 import draftmigrations
 import fieldcompare as names_compare
+import fieldlength
 import fieldwriters
 import postmantests
 import sandboxplan
@@ -118,7 +119,7 @@ APP_VERSION = "1.16"
 
 # --------------------------------------------------------------------------
 # The finalized DDL (sql/DatabaseSchemaLibrary.sql). Compared with the original file, airtable_fields has two
-# added columns: prefers_single_record_link and cardinality_is_capped. Nothing else was renamed or changed.
+# added columns: prefers_single_record_link, cardinality_is_capped and (migration 035) max_length. Nothing else was renamed or changed.
 # --------------------------------------------------------------------------
 DDL = r'''-- 1. Airtable Schema & Metadata Tracking
 CREATE TABLE airtable_fields (
@@ -135,6 +136,7 @@ CREATE TABLE airtable_fields (
     null_count INTEGER DEFAULT 0,
     cardinality INTEGER DEFAULT 0,
     cardinality_is_capped INTEGER DEFAULT 0, -- 1 = cardinality is a lower bound: more distinct values than the cap
+    max_length INTEGER,            -- migration 035: the longest value of a text field, in characters (a number only; NULL = not measured)
     -- Field settings from the Metadata API (all NULL when not applicable or not reported)
     field_description TEXT,        -- the description typed on the field in Airtable
     is_primary_field INTEGER,      -- 1 = the table's primary field, 0 = not, NULL = not reported
@@ -2544,6 +2546,7 @@ class Job:
         self.api = RunStats()
         self.tables = tables  # list of dicts (serializable)
         self.fields = {}      # table_id -> [(field_id, type)]
+        self.measured = {}    # table_id -> {field_id of a text field} whose longest value is measured
         self.save_records = False   # True = also write every record to the JSON files (RecordSink)
         self.names = {}             # field_id -> field name, only used when saving records
         self.sinks = {}             # table_id -> open RecordSink
@@ -2556,13 +2559,15 @@ _job_lock = threading.Lock()
 
 def eligible_tables(conn):
     """Tables that can be profiled (and whose attachments are pulled): not stale, and not discarded (scope 'out')."""
-    rows = conn.execute("SELECT f.base_id, f.table_id, f.table_name, f.field_id, f.data_type FROM airtable_fields f "
+    rows = conn.execute("SELECT f.base_id, f.table_id, f.table_name, f.field_id, f.data_type, f.result_type FROM airtable_fields f "
                         "WHERE NOT %s AND f.table_id NOT IN (SELECT table_id FROM table_scope WHERE decision='out') ORDER BY f.base_id, lower(f.table_name), f.table_id, f.field_id" % STALE_SQL).fetchall()
     out = {}
     for r in rows:
         t = out.setdefault(r["table_id"], {"base_id": r["base_id"], "table_id": r["table_id"],
-                                           "table_name": r["table_name"], "fields": []})
+                                           "table_name": r["table_name"], "fields": [], "measured": set()})
         t["fields"].append((r["field_id"], r["data_type"]))
+        if fieldlength.is_measured(r["data_type"], r["result_type"]):
+            t["measured"].add(r["field_id"])
     return list(out.values())
 
 
@@ -2618,6 +2623,7 @@ def api_profile_start(body):
         job.save_records, job.names, job.download_files = save, names, dl
         for t in tables:
             job.fields[t["table_id"]] = t["fields"]
+            job.measured[t["table_id"]] = t["measured"]
         JOB["current"] = job
     threading.Thread(target=_run_job, args=(job,), daemon=True).start()
     return {"started": True, "job_id": job.id, "tables": len(job.tables)}
@@ -2628,6 +2634,8 @@ def _profile_table(job, t):
     nulls = {fid: 0 for fid, _ in fields}
     sets = {fid: set() for fid, _ in fields}
     capped = set()
+    measured = job.measured.get(t["table_id"]) or set()
+    longest = {fid: 0 for fid in measured}   # the longest text value so far, in characters: a number only, never the value
     row_count, offset = 0, None
     path = "/v0/%s/%s" % (quote(t["base_id"], safe=""), quote(t["table_id"], safe=""))
     sink = None
@@ -2657,6 +2665,10 @@ def _profile_table(job, t):
                 if is_null(v):
                     nulls[fid] += 1
                     continue
+                if fid in longest:
+                    n = fieldlength.value_length(v)
+                    if n is not None and n > longest[fid]:
+                        longest[fid] = n
                 if fid in capped:
                     continue
                 s = sets[fid]
@@ -2670,7 +2682,7 @@ def _profile_table(job, t):
         offset = body.get("offset")
         if not offset:
             break
-    return row_count, nulls, sets, capped, att_stats
+    return row_count, nulls, sets, capped, att_stats, longest
 
 
 MB = 1048576
@@ -2694,7 +2706,11 @@ def _tally_attachment(stats, fid, a):
     c["buckets"][sum(1 for e in ATT_BUCKET_EDGES if size >= e)] += 1
 
 
-def _save_table(job, t, row_count, nulls, sets, capped, att_stats=None):
+def _has_max_length(conn):
+    return "max_length" in {r[1] for r in conn.execute("PRAGMA table_info(airtable_fields)")}
+
+
+def _save_table(job, t, row_count, nulls, sets, capped, att_stats=None, longest=None):
     try:
         with db() as conn:
             with conn:
@@ -2706,6 +2722,9 @@ def _save_table(job, t, row_count, nulls, sets, capped, att_stats=None):
                                  "cardinality_is_capped=? WHERE field_id=?",
                                  (row_count, nulls[fid], job.cap if fid in capped else len(sets[fid]),
                                   1 if fid in capped else 0, fid))
+                if _has_max_length(conn):   # migration 035; without the column the profile still runs and the length is simply not kept
+                    for fid, _ in job.fields[t["table_id"]]:
+                        conn.execute("UPDATE airtable_fields SET max_length=? WHERE field_id=?", ((longest or {}).get(fid), fid))
                 # Attachment sizes and types for this table are replaced as a whole, so a re-run never double counts.
                 conn.execute("DELETE FROM airtable_attachment_stats WHERE table_id=?", (t["table_id"],))
                 ts = utc_now()
@@ -2792,8 +2811,11 @@ def api_profile_cancel(_body=None):
 def api_profile_results(q):
     base = (q.get("base_id") or [""])[0]
     table = (q.get("table_id") or [""])[0]
+    with db() as conn:
+        has_len = _has_max_length(conn)
     sql = ("SELECT f.base_id, f.table_id, f.table_name, f.field_id, f.field_name, f.data_type, f.row_count, "
-           "f.null_count, f.cardinality, f.cardinality_is_capped, %s AS stale FROM airtable_fields f WHERE 1=1" % STALE_SQL)
+           "f.null_count, f.cardinality, f.cardinality_is_capped, f.result_type, %s AS max_length, %s AS stale FROM airtable_fields f WHERE 1=1"
+           % ("f.max_length" if has_len else "NULL", STALE_SQL))
     args = []
     if base:
         sql += " AND f.base_id=?"
@@ -2813,6 +2835,7 @@ def api_profile_results(q):
                     "row_count": rc, "null_count": r["null_count"] or 0,
                     "null_pct": round(100.0 * (r["null_count"] or 0) / rc, 1) if rc else None,
                     "cardinality": r["cardinality"], "cardinality_capped": capped,
+                    "max_length": r["max_length"], "length_hint": fieldlength.hint(r["field_name"], r["field_id"], r["data_type"], r["result_type"], r["max_length"]),
                     "stale": bool(r["stale"])})
     return {"rows": out}
 
@@ -3685,10 +3708,11 @@ def api_export_load_order(q):
 def api_export_profile(q):
     data = api_profile_results(q)["rows"]
     rows = [[r["base_id"], r["table_name"], r["field_name"], r["data_type"], r["row_count"], r["null_count"],
-             "" if r["cardinality"] is None else r["cardinality"], "yes" if r["cardinality_capped"] else "no"]
+             "" if r["cardinality"] is None else r["cardinality"], "yes" if r["cardinality_capped"] else "no",
+             "" if r["max_length"] is None else r["max_length"], (r["length_hint"] or {}).get("kind", "")]
             for r in data if not r["stale"]]
     body = _csv_bytes(["base_id", "table", "field", "field_type", "row_count", "null_count", "cardinality",
-                       "cardinality_capped"], rows)
+                       "cardinality_capped", "max_length", "length_suggestion"], rows)
     def part(key, plural):   # the ID the user chose, or "Bases" / "Tables" for all
         v = (q.get(key) or [""])[0]
         return v if ID_SAFE_RE.match(v) else plural
