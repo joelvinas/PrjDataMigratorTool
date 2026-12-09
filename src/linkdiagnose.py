@@ -13,7 +13,8 @@ Rules (CLAUDE.md):
   * A record's links pass is marked only when every link field it holds was accepted and none is waiting or left out; otherwise it stays pending and the normal links pass sends it again.
   * Nothing is created or deleted and no field setting is changed. Dev and uat only.
 
-Provisional until tried in DEV: that a single-field update of a reference field behaves like the bulk update (only the bulk form was proven on 23 November 2026).
+Verified by the owner in Postman (8 December 2026): PATCH /v2/records/{id} with {"data": {field ID: [Planning record IDs]}} sets a reference field (the route `update_record` uses). Still
+unverified: whether a plain list replaces or adds to what the field holds.
 """
 import os
 import re
