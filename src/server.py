@@ -119,7 +119,7 @@ APP_VERSION = "1.16"
 
 # --------------------------------------------------------------------------
 # The finalized DDL (sql/DatabaseSchemaLibrary.sql). Compared with the original file, airtable_fields has two
-# added columns: prefers_single_record_link and cardinality_is_capped. Nothing else was renamed or changed.
+# added columns: prefers_single_record_link, cardinality_is_capped and (migration 035) max_length. Nothing else was renamed or changed.
 # --------------------------------------------------------------------------
 DDL = r'''-- 1. Airtable Schema & Metadata Tracking
 CREATE TABLE airtable_fields (
@@ -136,6 +136,7 @@ CREATE TABLE airtable_fields (
     null_count INTEGER DEFAULT 0,
     cardinality INTEGER DEFAULT 0,
     cardinality_is_capped INTEGER DEFAULT 0, -- 1 = cardinality is a lower bound: more distinct values than the cap
+    max_length INTEGER,            -- migration 035: the longest value of a text field, in characters (a number only; NULL = not measured)
     -- Field settings from the Metadata API (all NULL when not applicable or not reported)
     field_description TEXT,        -- the description typed on the field in Airtable
     is_primary_field INTEGER,      -- 1 = the table's primary field, 0 = not, NULL = not reported

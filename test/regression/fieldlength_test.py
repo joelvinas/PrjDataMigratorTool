@@ -36,6 +36,7 @@ check("the remove sentence says consider leaving it out, never that it was remov
 tmp = tempfile.mkdtemp(prefix="fieldlength_")
 c = sqlite3.connect(os.path.join(tmp, "l.db")); c.row_factory = sqlite3.Row
 c.executescript(open(os.path.join(ROOT, "sql", "DatabaseSchemaLibrary.sql"), encoding="utf-8").read())
+tf.strip_drafts(c)   # an older database: without the column
 B = "appLen00001"
 c.execute("insert into airtable_tables(table_id, base_id, table_name) values ('tA', ?, 'Orders')", (B,))
 F = [("f1", "Title", "singleLineText", 40), ("f2", "Summary", "singleLineText", 300), ("f3", "Body", "multilineText", 20000), ("f4", "Count", "number", None), ("f5", "Ref", "formula", 400)]

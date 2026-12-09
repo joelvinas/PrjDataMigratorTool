@@ -1,4 +1,4 @@
--- Migration 035 (approved by the owner on 9 December 2026; NOT yet folded into the library, the embedded DDL or apply_migrations.py): the longest value of a field.
+-- Migration 035 (approved and applied by the owner, and folded into the library, the embedded DDL and apply_migrations.py, on 9 December 2026): the longest value of a field.
 -- Adds ONE nullable column to ONE table. Additive only: nothing is renamed or dropped.
 --
 -- Why: the Stage 1 profile counts empty and distinct values but not how long a text value is. Planning and Core limit how much a text field holds, so the longest value
@@ -10,9 +10,8 @@
 --   n      the longest value, in characters (a number only; the values themselves are never stored)
 --
 -- The column lives in airtable_fields beside row_count, null_count and cardinality. The profile run replaces it every time; a schema re-ingest leaves it alone.
--- Until the owner confirms it is applied, it is NOT in DatabaseSchemaLibrary.sql, the embedded DDL in server.py or sql/apply_migrations.py; src/draftmigrations.py
--- checks for it and applies it (sql/apply_migrations.py and the Setup page's update button use that). On a database without the column the profile still runs and the
--- length suggestions are simply absent.
+-- It is in DatabaseSchemaLibrary.sql and the embedded DDL in server.py (a new database has the column) and handled for older databases by src/draftmigrations.py,
+-- which sql/apply_migrations.py and the Setup page's update button use. On a database without the column the profile still runs and the length suggestions are absent.
 --
 -- ADD COLUMN cannot be repeated, so run it once (check PRAGMA table_info(airtable_fields) first). Back the database up before applying.
 
