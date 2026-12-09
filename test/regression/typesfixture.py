@@ -46,6 +46,8 @@ def strip_drafts(conn):
         conn.execute('DROP TABLE IF EXISTS "%s"' % t)
     if "implemented_planning_type" in {r[1] for r in conn.execute("PRAGMA table_info(emergency_field_results)")}:
         conn.execute("ALTER TABLE emergency_field_results DROP COLUMN implemented_planning_type")
+    if "planning_connection" in {r[1] for r in conn.execute("PRAGMA table_info(field_names)")}:
+        conn.execute("ALTER TABLE field_names DROP COLUMN planning_connection")
     if "core_display_type" in {r[1] for r in conn.execute("PRAGMA table_info(field_names)")}:
         conn.execute("ALTER TABLE field_names DROP COLUMN core_display_type")
     conn.commit()

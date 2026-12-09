@@ -42,6 +42,7 @@ for fid, tid, tn, nm, ty, linked, prefers in F:
               (B, tid, tn, fid, nm, ty, linked, prefers))
 c.commit()
 st.approve_tables(c, B, "JV", mode="unchanged")
+tf.strip_drafts(c)       # an older database: migrations 021 to 034 not applied yet
 tf.apply_migrations(c)
 dts.apply(c, B, "JV", "t", "planning", "defaults")
 

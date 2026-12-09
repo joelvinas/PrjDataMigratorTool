@@ -430,6 +430,7 @@ CREATE TABLE field_names (
     target_type TEXT,                 -- target Workfront data type
     core_target_type TEXT,            -- the Workfront Core data type (migration 012); target_type is the Planning data type
     core_display_type TEXT,           -- the Workfront Core displayType (migration 022); core_target_type is the dataType
+    planning_connection TEXT CHECK(planning_connection IN ('single', 'multiple')),   -- a reference field's connection type (migration 034); NULL = use the default from Airtable
     planning_name_verdict TEXT,       -- cache of the last validation: PASS, AUTO_FIXABLE or NEEDS_HUMAN (always recomputable)
     core_name_verdict TEXT,
     core_label_verdict TEXT,

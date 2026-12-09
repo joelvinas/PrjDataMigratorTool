@@ -1,4 +1,4 @@
--- Migration 034 (DRAFT, NOT applied yet; for the owner to approve): the connection type of a Planning reference field.
+-- Migration 034 (applied by the owner and folded in on 8 December 2026): the connection type of a Planning reference field.
 -- Adds ONE nullable column to ONE table. Additive only: nothing is renamed or dropped.
 --
 -- Why: an Airtable "link to another record" field becomes a Planning field of type "reference", and a reference field has a yes/no option, "multiple" (true = many records
@@ -13,8 +13,8 @@
 -- It only matters when field_names.target_type is 'reference'; for every other type the value is ignored and never shown or sent. Who, when and why go to the existing
 -- data_type_events history (system 'planning', new_type 'reference', new_display_type = the connection type), so no table is added.
 --
--- Until the owner confirms it is applied, it is NOT folded into DatabaseSchemaLibrary.sql, the embedded DDL in server.py or sql/apply_migrations.py (a test requires the library
--- file to equal the embedded DDL). Until then the Data types page shows the default and says the choice cannot be saved, and the loader uses the default.
+-- It is folded into DatabaseSchemaLibrary.sql and the embedded DDL in server.py (a new database has the column) and handled for older databases by src/draftmigrations.py,
+-- which sql/apply_migrations.py and the Setup page's update button use. On a database without the column the Data types page shows the default and says the choice cannot be saved.
 --
 -- ADD COLUMN cannot be repeated, so run it once (check PRAGMA table_info(field_names) first). Back the database up before applying.
 
