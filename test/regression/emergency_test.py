@@ -357,9 +357,19 @@ save("tZ", [{"id": "recZ%d" % i, "fields": {"fzN": "n%d" % i, "fzS": "s%d" % i, 
 fk9 = Fake()
 res9, _c9 = go(fk9, "tZ", db=dbp9)
 by9 = {f["field_id"]: f for f in res9["fields"]}; rt9 = res9["record_type"]["planning_id"]
-check("an Airtable field whose name a default field holds is created as CONFLICT-<name>, whatever the letter case", by9["fzN"]["sent_name"] == "CONFLICT-Name" and by9["fzS"]["sent_name"] == "CONFLICT-status" and by9["fzO"]["sent_name"] == "Other"
-      and {f["displayName"] for f in fk9.fields[rt9]} >= {"CONFLICT-Name", "CONFLICT-status", "Other", "Name", "Status"} and not touched(fk9.reqs), [f["displayName"] for f in fk9.fields[rt9]])
-check("the clash is explained in the field's note and in the run's notes, and the records still load", "CONFLICT-Name" in by9["fzN"]["note"] and any("CONFLICT-" in n for n in res9["notes"]) and res9["records"]["loaded"] == 2 and by9["fzN"]["outcome"] == "clean", (by9["fzN"], res9["notes"]))
+check("on a NEW record type an Airtable field called Name uses Planning's own Name field; other clashes stay CONFLICT-<name>", by9["fzN"]["sent_name"] == "Name" and by9["fzN"]["final_name"] == "Name"
+      and by9["fzN"]["planning_field_id"] == next(f["id"] for f in fk9.fields[rt9] if f["displayName"] == "Name") and by9["fzS"]["sent_name"] == "CONFLICT-status" and by9["fzO"]["sent_name"] == "Other"
+      and {f["displayName"] for f in fk9.fields[rt9]} >= {"CONFLICT-status", "Other", "Name", "Status"} and not any(f["displayName"] in ("CONFLICT-Name", "PRE-Name") for f in fk9.fields[rt9]) and not touched(fk9.reqs),
+      [f["displayName"] for f in fk9.fields[rt9]])
+check("the adoption is noted, creates nothing, and the records still load into it", "Name" in by9["fzN"]["note"] and "CONFLICT-" not in by9["fzN"]["note"] and by9["fzN"]["outcome"] == "clean" and by9["fzN"]["attempt1"] == "adopted"
+      and not [x for x in fk9.posts("/fields") if isinstance(x[2], dict) and x[2].get("displayName") == "Name"] and res9["records"]["loaded"] == 2, (by9["fzN"], res9["notes"]))
+check("a field clash that is not adopted is still explained", "CONFLICT-status" in by9["fzS"]["note"] and any("CONFLICT-" in n for n in res9["notes"]))
+# a record type that already exists keeps the old rule: CONFLICT-Name
+dbp9b = os.path.join(tmp, "base9b.db"); shutil.copyfile(dbp9, dbp9b)
+c9b = sqlite3.connect(dbp9b); c9b.execute("delete from load_id_map where kind='field' and temp_id='P-F-fzN'"); c9b.commit(); c9b.close()
+res9b, _c9b = go(fk9, "tZ", db=dbp9b)
+by9b = {f["field_id"]: f for f in res9b["fields"]}
+check("on a reused record type the field called Name is not adopted: it is created as CONFLICT-Name", res9b["record_type"]["reused"] and by9b["fzN"]["sent_name"] == "CONFLICT-Name", by9b["fzN"])
 
 # ---- nothing secret anywhere
 everything = json.dumps(res, default=sorted) + json.dumps(resy, default=sorted) + fields_html + api_html + csv_text
