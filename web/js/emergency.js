@@ -35,6 +35,70 @@ function applyDiag() {
   const off = busy || !diagPicked() || !$("diagName").value.trim() || !$("diagInitials").value.trim();
   $("btnDiagAlone").disabled = off;
   $("btnDiagFields").disabled = off;
+  applyLinkDiag();
+}
+
+/* ---------- failed links: one link field on up to 10 records, or up to 10 records one field at a time ---------- */
+function applyLinkDiag() {
+  const busy = !!(em.job && em.job.status === "running");
+  const who = !$("linkDiagName").value.trim() || !$("linkDiagInitials").value.trim();
+  $("btnLinkDiagField").disabled = busy || who || !$("linkDiagField").value;
+  $("btnLinkDiagRecords").disabled = busy || who || !(em.linkFailed || []).some((r) => r.selectable);
+}
+
+async function loadLinkFailures(redraw) {
+  const box = $("linkDiagBox");
+  em.linkFailed = [];
+  if (!baseNow() || !tableNow() || !(em.setup && em.setup.configured)) { box.hidden = true; return; }
+  const asked = tableNow() + " " + stageNow();
+  const d = await api("GET", "/api/emergency/link-failures?" + q() + "&table_id=" + encodeURIComponent(tableNow()));
+  if (asked !== tableNow() + " " + stageNow()) return;
+  em.linkFailed = d.records;
+  box.hidden = !d.records.length;
+  const sel = $("linkDiagField"), keep = sel.value;
+  clear(sel);
+  d.fields.forEach((f) => sel.appendChild(el("option", { value: f.field_id, text: f.field_name + " (" + f.field_id + ") - in " + fmt(f.records) + " refused record(s)" })));
+  if (!d.fields.length) sel.appendChild(el("option", { value: "", text: "(no refused record left to test)" }));
+  sel.value = d.fields.some((f) => f.field_id === keep) ? keep : d.fields.length ? d.fields[0].field_id : "";
+  if (redraw && d.records.length) {          /* a record the test marked as done shows as done */
+    const tb = $("linksFailGrid").querySelector("tbody");
+    clear(tb);
+    d.records.forEach((x) => tb.appendChild(el("tr", { class: x.status === "fixed" ? "out-ok" : null }, [td(x.record_id),
+      richTd(x.reason + (x.status === "refused" && x.fields.length ? "; while setting " + x.fields.map((f) => refText(f.field_name, f.field_id)).join(", ") : ""))])));
+  }
+  applyLinkDiag();
+}
+
+function clearLinkDiagResult() { setMsg("linkDiagMsg", "", ""); clear($("linkDiagFiles")); $("linkDiagWin").hidden = true; }
+
+function renderLinkDiag(j) {
+  const r = j.result;
+  clearLinkDiagResult();
+  $("linksResultCard").hidden = false;
+  $("resultCard").hidden = true;
+  if (!r) { setMsg("linkDiagMsg", j.error || "The link test did not finish.", "err"); return; }
+  setMsg("linkDiagMsg", (j.status === "cancelled" ? "Stopped before it finished. " : "") + r.summary + " " + r.message, r.counts.refused ? "warn" : "ok");
+  const p = $("linkDiagFiles");
+  p.appendChild(document.createTextNode("Report (also saved in the out/emergency folder): "));
+  p.appendChild(fileLink(r.files.report, "link test report (.mhtml)"));
+  const tb = $("linkDiagGrid").querySelector("tbody");
+  clear(tb);
+  r.rows.forEach((x) => tb.appendChild(el("tr", { class: x.outcome === "set" ? "out-ok" : x.outcome === "refused" ? "out-fail" : x.outcome === "empty" ? null : "out-hold" },
+    [td(x.record_id), td(x.field_name + " (" + x.field_id + ")"), td(x.target_table_name + " (" + x.target_table_id + ")"), td(x.connection), td(x.links, "num"), td(x.outcome), richTd(x.detail)])));
+  $("linkDiagWin").hidden = !r.rows.length;
+}
+
+async function linkDiagnose(mode) {
+  const f = $("linkDiagField");
+  const what = mode === "field"
+    ? "Send only the link field \"" + (f.options[f.selectedIndex] || {}).text + "\" to up to 10 failed records"
+    : "Send each link field on its own to up to 10 failed records";
+  if (!window.confirm(what + " of the table \"" + tableLabel() + "\" in the " + stageLabel() + " Workspace " + wsNow() + "? Links Planning accepts stay set.")) return;
+  showGlobalError("");
+  clearLinkDiagResult();
+  await api("POST", "/api/emergency/link-diagnose", { base_id: baseNow(), table_id: tableNow(), stage: stageNow(), mode, field_id: mode === "field" ? f.value : "", actor_name: $("linkDiagName").value, actor_initials: $("linkDiagInitials").value, confirm: { table_id: tableNow(), workspace_id: wsNow() } });
+  await follow();
+  if (!em.timer && em.job && em.job.status === "running") em.timer = setInterval(() => poll().catch((e) => { stopTimer(); showGlobalError(e.message); }), 1500);
 }
 
 async function loadFailures() {
@@ -133,6 +197,8 @@ async function loadSetup() {
   await loadLinks().catch(() => { $("linksCard").hidden = true; });
   clearDiagResult();
   await loadFailures().catch(() => { $("diagCard").hidden = true; });
+  clearLinkDiagResult();
+  await loadLinkFailures().catch(() => { $("linkDiagBox").hidden = true; });
   await follow();
 }
 
@@ -271,11 +337,13 @@ function renderJob(j) {
   if (j.status !== "running") {
     stopTimer();
     if (j.kind === "diagnose") renderDiag(j);
+    else if (j.kind === "linkdiagnose") renderLinkDiag(j);
     else if (j.kind === "prune") { if (typeof pruneJobDone === "function") pruneJobDone(j); }
     else if (j.kind === "flush") { $("resultCard").hidden = true; $("linksResultCard").hidden = true; showFlush(j); }
     else if (j.kind === "links") { $("resultCard").hidden = true; renderLinksResult(j); } else { $("linksResultCard").hidden = true; renderResult(j); }
     loadLinks().catch(() => {});
     loadFailures().catch(() => {});
+    loadLinkFailures(j.kind === "linkdiagnose").catch(() => {});
     refreshPicker().catch(() => {});
   }
   applyGo();
@@ -403,7 +471,11 @@ startPage("emergency", { afterConnect }, () => {
   $("diagSel").addEventListener("change", applyDiag);
   $("btnDiagAlone").addEventListener("click", guarded(() => diagnose("alone")));
   $("btnDiagFields").addEventListener("click", guarded(() => diagnose("fields")));
-  $("tableSel").addEventListener("change", () => { setMsg("resetMsg", "", ""); $("forgetRow").hidden = true; clearDiagResult(); loadFailures().catch((e) => { $("diagCard").hidden = true; showGlobalError(e.message); }); applyGo(); loadFormulas().catch((e) => { $("formulaCard").hidden = true; showGlobalError(e.message); }); loadLinks().catch((e) => { $("linksCard").hidden = true; showGlobalError(e.message); }); });
+  ["linkDiagName", "linkDiagInitials"].forEach((id) => $(id).addEventListener("input", applyLinkDiag));
+  $("linkDiagField").addEventListener("change", applyLinkDiag);
+  $("btnLinkDiagField").addEventListener("click", guarded(() => linkDiagnose("field")));
+  $("btnLinkDiagRecords").addEventListener("click", guarded(() => linkDiagnose("records")));
+  $("tableSel").addEventListener("change", () => { setMsg("resetMsg", "", ""); $("forgetRow").hidden = true; clearDiagResult(); clearLinkDiagResult(); loadFailures().catch((e) => { $("diagCard").hidden = true; showGlobalError(e.message); }); loadLinkFailures().catch((e) => { $("linkDiagBox").hidden = true; showGlobalError(e.message); }); applyGo(); loadFormulas().catch((e) => { $("formulaCard").hidden = true; showGlobalError(e.message); }); loadLinks().catch((e) => { $("linksCard").hidden = true; showGlobalError(e.message); }); });
   $("btnGo").addEventListener("click", guarded(go));
   $("btnLinksCheck").addEventListener("click", guarded(() => runLinks(false)));
   $("btnLinks").addEventListener("click", guarded(() => runLinks(true)));
