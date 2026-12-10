@@ -4,6 +4,7 @@
 It reads what Stage 1 saved (the manifest and each <table>.attachments.json index) and compares it with the files on disk. It calls nothing, downloads nothing and changes nothing.
 
 A file is a PROBLEM when any of these holds (one reason per file, the first that applies):
+    not_downloaded     the pull stopped (or is still running) before it reached this file; run Stage 1 again with the download box ticked and it carries on.
     download_failed    Stage 1 could not download it (the index says failed; the reason is the one Stage 1 recorded, which never holds a link).
     not_recorded       the index has no saved file, size or check value for it.
     file_missing       the index names a file that is not on disk (or lies outside the base's folder).
@@ -23,7 +24,7 @@ import re
 INDEX_FORMAT = "airtable-attachment-index/1"
 ID_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
-PROBLEMS = ("download_failed", "not_recorded", "file_missing", "size_differs", "short_vs_airtable", "hash_differs")
+PROBLEMS = ("download_failed", "not_downloaded", "not_recorded", "file_missing", "size_differs", "short_vs_airtable", "hash_differs")
 COLUMNS = ["base_id", "table_id", "table_name", "airtable_record_id", "field_id", "attachment_id", "problem", "detail",
            "airtable_size_bytes", "downloaded_bytes", "disk_bytes"]
 
@@ -57,6 +58,8 @@ def _judge(entry, root, verify):
     """(problem or None, detail, disk size or None) for one index entry."""
     if entry.get("status") == "failed":
         return "download_failed", str(entry.get("error") or "no reason recorded")[:200], None
+    if entry.get("status") == "pending":
+        return "not_downloaded", "the file pull stopped before this file; run Stage 1 again with the download box ticked to carry on", None
     got, want, digest = entry.get("bytes"), entry.get("size"), entry.get("sha256")
     if not isinstance(got, int) or not isinstance(digest, str) or not entry.get("file"):
         return "not_recorded", "the index has no saved file, size or check value for it", None

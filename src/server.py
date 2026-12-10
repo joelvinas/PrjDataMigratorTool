@@ -1555,7 +1555,7 @@ class RunStats:
             return {"calls": self.calls, "success": self.success, "failure": self.failure}
 
 
-SCOPES = {"schema_fetch": "schema.bases:read", "profile_page": "data.records:read"}
+SCOPES = {"schema_fetch": "schema.bases:read", "profile_page": "data.records:read", "attachment_links": "data.records:read"}
 
 
 def explain(status, purpose, attempts):
@@ -2620,7 +2620,7 @@ def api_profile_start(body):
         job = Job(scope, cap, [{"base_id": t["base_id"], "table_id": t["table_id"], "table_name": t["table_name"],
                                 "fields": len(t["fields"]), "status": "pending", "pages": 0, "records": 0,
                                 "error": None, "capped_fields": 0, "saved": False,
-                                "files": 0, "file_bytes": 0, "file_failed": 0} for t in tables])
+                                "files": 0, "file_bytes": 0, "file_failed": 0, "files_pending": 0, "files_note": None} for t in tables])
         job.save_records, job.names, job.download_files = save, names, dl
         for t in tables:
             job.fields[t["table_id"]] = t["fields"]
@@ -2754,6 +2754,8 @@ def _run_job(job):
                     sink.finish()
                     t["saved"] = True
                 t["status"] = "done"
+                if sink and job.download_files:
+                    sink.pull_files()   # the long part: never raises, keeps its place in the index, and a rerun carries on
             except Cancelled:
                 t["status"] = "skipped"
                 break
@@ -2911,7 +2913,10 @@ class RecordSink:
         self.job = job
         self.att_fields = [fid for fid, ftype in job.fields[t["table_id"]] if ftype == "multipleAttachments"] \
             if job.download_files else []
-        self.att_index, self.att_done = [], {}    # index entries; attachment id -> result of its download
+        self.att_index = []    # one entry per (record, field, attachment); status pending until its file is saved
+        self.refreshed_at = {}   # record -> when this run last asked Airtable for its links (never again within ATT_LINK_GAP)
+        self.urls, self.link_time = {}, {}   # IN MEMORY ONLY (a link is never written anywhere): (record, field, attachment) -> link; record -> when its links were fetched
+        self.prior = _read_prior_att_index(t) if self.att_fields else {}   # attachment id -> entry from the last run
         self.captured = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.fields_meta = [{"field_id": fid, "field_name": job.names.get(fid, fid), "data_type": ftype}
                             for fid, ftype in job.fields[t["table_id"]]]
@@ -2937,30 +2942,193 @@ class RecordSink:
             self._attachments(rec)
 
     def _attachments(self, rec):
-        """Download every attachment in this record now, while Airtable's temporary links are fresh."""
-        t, job = self.t, self.job
+        """List this record's attachments in the index and remember its links in memory. The files are pulled after every
+        record is saved (pull_files), so no page cursor sits idle during a long download."""
         for fid in self.att_fields:
             for a in (rec.get("fields") or {}).get(fid) or []:
                 if not isinstance(a, dict):
                     continue
+                aid = a.get("id")
+                e = {"record_id": rec.get("id"), "field_id": fid, "attachment_id": aid, "filename": a.get("filename"),
+                     "type": a.get("type"), "size": a.get("size"), "file": None, "bytes": None, "sha256": None,
+                     "status": "pending", "error": None}
+                if not isinstance(aid, str) or not ID_SAFE_RE.match(aid):
+                    e.update(status="failed", error="attachment has no usable ID")
+                else:
+                    have = existing_attachment(self.t["base_id"], e, self.prior, hash_new=False)
+                    if have:
+                        e.update(have)
+                    elif isinstance(a.get("url"), str):
+                        self.urls[(e["record_id"], fid, aid)] = a["url"]
+                        self.link_time[e["record_id"]] = time.monotonic()
+                self.att_index.append(e)
+
+    def _save_log(self):
+        """Save the index after one file. A save that fails (a file lock, a full disk) does not stop the pull at once: the next file saves everything again.
+        Five failures in a row do stop it, because without the log a stop could not be resumed."""
+        try:
+            self._write_att_index()
+            self.save_fails = 0
+        except OSError:
+            self.save_fails = getattr(self, "save_fails", 0) + 1
+            if self.save_fails >= 5:
+                raise
+
+    def _count_att(self):
+        done = {e["attachment_id"]: e for e in self.att_index if e["status"] in ("downloaded", "existing")}
+        t = self.t
+        t["files"], t["file_bytes"] = len(done), sum(e["bytes"] or 0 for e in done.values())
+        t["file_failed"] = sum(1 for e in self.att_index if e["status"] == "failed")
+        t["files_pending"] = sum(1 for e in self.att_index if e["status"] == "pending")
+
+    def _refresh_links(self, rids):
+        """ONE call for up to ATT_REFRESH_BATCH records (a list filtered by record ID): stores their new links and returns the set Airtable did not return."""
+        t = self.t
+        formula = "OR(%s)" % ",".join('RECORD_ID()="%s"' % r for r in rids)
+        body = api_call(purpose="attachment_links", path="/v0/%s/%s" % (quote(t["base_id"], safe=""), quote(t["table_id"], safe="")),
+                        query={"filterByFormula": formula, "pageSize": 100, "returnFieldsByFieldId": "true"},
+                        base_id=t["base_id"], table_id=t["table_id"], stats=self.job.api, cancel=self.job.cancel)
+        now, seen = time.monotonic(), set()
+        for rec in body.get("records") or []:
+            rid = rec.get("id")
+            seen.add(rid)
+            for fid in self.att_fields:
+                for a in (rec.get("fields") or {}).get(fid) or []:
+                    if isinstance(a, dict) and isinstance(a.get("id"), str) and isinstance(a.get("url"), str):
+                        self.urls[(rid, fid, a["id"])] = a["url"]
+            self.link_time[rid] = self.refreshed_at[rid] = now
+        return set(rids) - seen
+
+    def pull_files(self):
+        """Phase 2: download every pending attachment with the links read in phase 1, record by record. Never raises.
+        A link is used as it is (no Airtable call) until fewer than ATT_LINK_MARGIN seconds of its ATT_LINK_LIFETIME remain; then
+        ONE call refreshes a batch of ATT_REFRESH_BATCH records, so a long pull costs a handful of calls per window, never one per file.
+        The index is saved to disk after EVERY file (once it is downloaded and hashed), so a stop (Cancel, an outage, a bad token, a full disk) loses
+        nothing: run it again and files already on disk are kept and only the rest is fetched."""
+        t, job = self.t, self.job
+        groups = {}
+        for e in self.att_index:
+            if e["status"] == "pending":
+                groups.setdefault(e["record_id"], []).append(e)
+        order = list(groups)
+        self._count_att()
+        stop, since, last, dl_fails, api_fails = None, 0, time.monotonic(), 0, 0
+        gone = set()
+
+        def refresh(pos, older_than):
+            """Refresh record order[pos] and the next records whose links are older than `older_than` seconds. Returns a stop message or None; raises ApiError."""
+            nonlocal api_fails
+            now = time.monotonic()
+            batch = [order[pos]] + [r for r in order[pos + 1:] if any(x["status"] == "pending" for x in groups[r]) and now - self.link_time.get(r, -1e9) > older_than and now - self.refreshed_at.get(r, -1e9) > ATT_LINK_GAP]
+            batch = [r for r in batch if isinstance(r, str) and ID_SAFE_RE.match(r)][:ATT_REFRESH_BATCH]
+            if order[pos] not in batch:
+                return None
+            gone.update(self._refresh_links(batch))
+            api_fails = 0
+            return None
+
+        try:
+            for pos, rid in enumerate(order):
                 if job.cancel.is_set():
                     raise Cancelled()
-                aid = a.get("id")
-                if aid in self.att_done:      # the same attachment seen twice: reuse the first download
-                    res = self.att_done[aid]
-                else:
-                    res = download_attachment(self.t["base_id"], a, job.cancel)
-                    if aid:
-                        self.att_done[aid] = res
-                    if res["status"] == "failed":
-                        t["file_failed"] += 1
+                entries = groups[rid]
+                need = []
+                for e in entries:
+                    have = existing_attachment(t["base_id"], e, self.prior)
+                    if have:
+                        e.update(have)
+                        if (self.prior.get(e["attachment_id"]) or {}).get("sha256") != have["sha256"]:
+                            self._save_log()            # a file found on disk and just hashed: log it now
                     else:
-                        t["files"] += 1
-                        t["file_bytes"] += res["bytes"]
-                self.att_index.append({"record_id": rec.get("id"), "field_id": fid, "attachment_id": aid,
-                                       "filename": a.get("filename"), "type": a.get("type"), "size": a.get("size"),
-                                       "file": res.get("file"), "bytes": res.get("bytes"), "sha256": res.get("sha256"),
-                                       "status": res["status"], "error": res.get("error")})
+                        need.append(e)
+                if need and not (isinstance(rid, str) and ID_SAFE_RE.match(rid)):
+                    for e in need:
+                        e.update(status="failed", error="the record has no usable ID")
+                    need = []
+                if need and time.monotonic() - self.link_time.get(rid, -1e9) > ATT_LINK_LIFETIME - ATT_LINK_MARGIN and time.monotonic() - self.refreshed_at.get(rid, -1e9) > ATT_LINK_GAP:
+                    try:
+                        refresh(pos, ATT_LINK_LIFETIME - ATT_LINK_MARGIN)
+                    except ApiError as ex:
+                        code = ex.http_status
+                        api_fails += 1
+                        if code in (401, 403):
+                            stop = "Airtable refused the token (HTTP %d). Fix the token or its access, then run it again." % code
+                            break
+                        why = "could not get a fresh link for the record (%s)" % (("HTTP %d" % code) if code else "no answer from Airtable")
+                        for e in need:
+                            e.update(status="failed", error=why)
+                        need = []
+                        if api_fails >= 5:
+                            stop = "Airtable would not give a fresh link five times in a row (last: %s). It may be down or limiting this token." % why
+                            break
+                for e in need:
+                    key = (rid, e["field_id"], e["attachment_id"])
+                    if rid in gone:
+                        e.update(status="failed", error="the record is no longer in Airtable")
+                        continue
+                    if key not in self.urls:
+                        e.update(status="failed", error="the attachment is no longer on the record")
+                        continue
+                    meta = {"id": e["attachment_id"], "url": self.urls[key], "filename": e["filename"], "type": e["type"], "size": e["size"]}
+                    res = download_attachment(t["base_id"], meta, job.cancel)
+                    if res["status"] == "failed" and str(res.get("error", "")).startswith("link expired") and time.monotonic() - self.link_time.get(rid, 0) > ATT_LINK_GAP:
+                        # a link died earlier than the clock says (or the window is shorter than assumed): one batch refresh, one retry. A link
+                        # refreshed less than ATT_LINK_GAP ago is never refreshed again for a failure, so a file that is simply gone costs no call.
+                        try:
+                            refresh(pos, ATT_LINK_GAP)
+                            if rid in gone:
+                                e.update(status="failed", error="the record is no longer in Airtable")
+                                continue
+                            if key in self.urls:
+                                meta["url"] = self.urls[key]
+                                res = download_attachment(t["base_id"], meta, job.cancel)
+                        except ApiError as ex:
+                            if ex.http_status in (401, 403):
+                                stop = "Airtable refused the token (HTTP %d). Fix the token or its access, then run it again." % ex.http_status
+                                break
+                    e.update({k: res.get(k) for k in ("file", "bytes", "sha256")}, status=res["status"], error=res.get("error"))
+                    self._save_log()                    # logged the moment the file is saved and hashed, so a crash loses nothing
+                    dl_fails = dl_fails + 1 if res["status"] == "failed" else 0
+                    if dl_fails >= 10:
+                        stop = "Ten files in a row could not be downloaded (last: %s). The file host may be down, or the disk may be full." % res.get("error")
+                        break
+                self._count_att()
+                since += len(entries)
+                if since >= 25 or time.monotonic() - last > 60:
+                    self._checkpoint()     # the index itself is saved per file; this also refreshes the manifest's totals
+                    since, last = 0, time.monotonic()
+                if stop:
+                    break
+        except Cancelled:
+            stop = "Stopped by Cancel."
+        except OSError as ex:     # the log cannot be written: without it a stop cannot be resumed safely
+            stop = "The attachment index could not be saved (%s), so the pull stopped." % scrub(ex)
+        except Exception as ex:   # the records are already saved: report it, keep the index, never lose the place
+            stop = "Unexpected error while pulling files: %s" % scrub(ex)
+        finally:
+            self._count_att()
+            try:
+                self._checkpoint(final=True)
+            except OSError as ex:
+                stop = (stop + " " if stop else "") + "The attachment index could not be saved (%s)." % scrub(ex)
+        left = t["files_pending"]
+        t["files_note"] = stop or ("%d file(s) are still not downloaded: run it again to try them." % t["file_failed"] if t["file_failed"] else None)
+        if stop and not job.cancel.is_set():
+            write_runbook("attachment_files:%s" % t["table_id"],
+                          "The file pull for %s stopped with %d file(s) not yet downloaded. %s" % (nr.ref(t["table_name"], t["table_id"]), left, stop),
+                          root_cause=stop,
+                          mitigation="Nothing was lost: the records are saved and so is the index. Run Stage 1 again with the download box ticked; files already on disk are kept and only the rest is fetched.",
+                          preventative="Check the attachment download report (Stage 1) for what is still missing.")
+
+    def _checkpoint(self, final=False):
+        """Save the index and bring the manifest's totals for this table up to date."""
+        att = self._write_att_index()
+        with _manifest_lock:
+            m = _read_manifest()
+            for x in m["tables"]:
+                if x.get("table_id") == self.t["table_id"]:
+                    x["attachments"] = att
+            _write_manifest(m)
 
     def finish(self):
         t = self.t
@@ -2990,14 +3158,24 @@ class RecordSink:
         ipath = os.path.join(os.path.dirname(self.path), t["table_id"] + ".attachments.json")
         tmp = ipath + ".tmp"
         failed = [e for e in self.att_index if e["status"] == "failed"]
+        pending = sum(1 for e in self.att_index if e["status"] == "pending")
         doc = {"format": "airtable-attachment-index/1", "base_id": t["base_id"], "table_id": t["table_id"],
-               "captured_at": self.captured, "folder": "attachments", "attachments": self.att_index}
+               "captured_at": self.captured, "folder": "attachments", "complete": pending == 0, "attachments": self.att_index}
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(doc, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())    # on disk before it replaces the old index, so a crash leaves either the old or the new one whole
         _private(tmp)
-        os.replace(tmp, ipath)
-        uniq = {e["attachment_id"]: e for e in self.att_index if e["status"] != "failed"}
-        return {"files": len(uniq), "bytes": sum(e["bytes"] or 0 for e in uniq.values()), "failed": len(failed),
+        for attempt in range(5):
+            try:
+                os.replace(tmp, ipath)
+                break
+            except PermissionError:      # Windows: another program (a virus scan, an open viewer) holds the file for a moment
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
+        uniq = {e["attachment_id"]: e for e in self.att_index if e["status"] in ("downloaded", "existing")}
+        return {"files": len(uniq), "bytes": sum(e["bytes"] or 0 for e in uniq.values()), "failed": len(failed), "pending": pending,
                 "index": "%s/%s.attachments.json" % (t["base_id"], t["table_id"])}
 
     def abort(self):
@@ -3019,6 +3197,51 @@ class RecordSink:
 ATT_HOST_SUFFIXES = ("airtableusercontent.com", "airtable.com")
 ATT_CHUNK = 256 * 1024
 ATT_TRIES = 3
+# Airtable's file links last about two hours (observed by the owner, December 2026: PROVISIONAL). A link is used as it is until
+# fewer than LINK_MARGIN seconds remain; only then is a whole batch of records asked for fresh links in ONE call. Overridable for tests.
+ATT_LINK_LIFETIME = float(os.environ.get("AT_LINK_LIFETIME", "7200"))
+ATT_LINK_MARGIN = float(os.environ.get("AT_LINK_MARGIN", "600"))
+ATT_LINK_GAP = float(os.environ.get("AT_LINK_GAP", "60"))   # a record's links are never fetched again within this many seconds of the last time (no call storms)
+ATT_REFRESH_BATCH = 50                                       # records per refresh call (the formula and URL stay short)
+ATT_GONE = (401, 403, 404, 410, 422)   # the link has expired or the file is gone: retrying cannot help, so fail at once
+
+
+def existing_attachment(base_id, meta, prior=None, hash_new=True):
+    """The result of a file already saved correctly (right name, and the size Airtable reported), or None. The SHA-256 is
+    taken from the last run's index when it still describes the same file, so a rerun does not read every file again.
+    With hash_new False a file the last index does not vouch for is not read (None): the page loop must stay fast."""
+    aid = meta.get("attachment_id")
+    if not isinstance(aid, str) or not ID_SAFE_RE.match(aid):
+        return None
+    rel = "attachments/%s.%s" % (aid, attachment_ext(meta.get("filename"), meta.get("type")))
+    path = os.path.join(extract_dir(), base_id, rel)
+    want = meta.get("size") if isinstance(meta.get("size"), int) else None
+    try:
+        if not os.path.isfile(path):
+            return None
+        size = os.path.getsize(path)
+        if want is not None and size != want:
+            return None
+        p = (prior or {}).get(aid) or {}
+        if p.get("file") == rel and p.get("bytes") == size and isinstance(p.get("sha256"), str):
+            digest = p["sha256"]
+        elif hash_new:
+            digest = _file_digest(path)
+        else:
+            return None
+    except OSError:
+        return None
+    return {"status": "existing", "file": rel, "bytes": size, "sha256": digest, "error": None}
+
+
+def _read_prior_att_index(t):
+    """attachment id -> entry from the table's last attachment index (empty when there is none or it cannot be read)."""
+    try:
+        with open(os.path.join(extract_dir(), t["base_id"], t["table_id"] + ".attachments.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+        return {e["attachment_id"]: e for e in doc["attachments"] if isinstance(e, dict) and isinstance(e.get("attachment_id"), str)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
 
 
 def attachment_ext(filename, mime):
@@ -3089,7 +3312,7 @@ def download_attachment(base_id, a, cancel):
             _rm(part)
             raise
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403, 404, 410):
+            if e.code in ATT_GONE:
                 _rm(part)
                 return {"status": "failed", "error": "link expired or file no longer available (HTTP %d)" % e.code}
             err = "HTTP %d" % e.code
