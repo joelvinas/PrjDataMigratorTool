@@ -19,7 +19,9 @@ Behaviour:
 """
 import json
 import os
+import re
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -40,6 +42,8 @@ def load(base):
 FILES = os.environ.get("MOCK_FILES") == "1"
 PUBLIC = os.environ.get("MOCK_PUBLIC", "http://127.0.0.1:%s" % os.environ.get("MOCK_PORT", "9100"))
 file_hits = {}
+fault = {"records": 0, "files": {}}   # test hooks: /_fault?records=<status> fails every filtered list; /_fault?file=<id>&status=<n>[&times=<k>] fails one file (k times, or always)
+batch_calls = {"n": 0}
 
 
 def file_body(aid):
@@ -111,6 +115,13 @@ class H(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "token leaked to file host"})
             if aid == "attR8A1":                        # simulates an expired link
                 return self._json(410, {"error": "expired"})
+            fl = fault["files"].get(aid)
+            if fl and fl[0] and (fl[1] is None or fl[1] > 0):
+                if fl[1] is not None:
+                    fl[1] -= 1
+                return self._json(fl[0], {"error": "fault"})
+            if os.environ.get("MOCK_FILE_DELAY"):
+                time.sleep(float(os.environ["MOCK_FILE_DELAY"]))
             data = file_body(aid)
             self.send_response(200)
             self.send_header("Content-Type", "application/octet-stream")
@@ -120,6 +131,13 @@ class H(BaseHTTPRequestHandler):
             return
         if self.path == "/_file_hits":
             return self._json(200, file_hits)
+        if self.path.startswith("/_fault"):
+            fq = parse_qs(urlparse(self.path).query)
+            if "records" in fq:
+                fault["records"] = int(fq["records"][0])
+            if "file" in fq:
+                fault["files"][fq["file"][0]] = [int(fq.get("status", ["0"])[0]), int(fq.get("times", ["0"])[0]) or None]
+            return self._json(200, fault)
         if self.headers.get("Authorization") != "Bearer " + TOKEN:
             return self._json(401, {"error": {"type": "AUTHENTICATION_REQUIRED", "message": "Authentication required"}})
         u = urlparse(self.path)
@@ -148,6 +166,12 @@ class H(BaseHTTPRequestHandler):
             if q.get("returnFieldsByFieldId") != ["true"]:
                 return self._json(422, {"error": {"type": "INVALID_REQUEST_UNKNOWN", "message": "returnFieldsByFieldId must be true in this mock"}})
             total = ROWS.get(tid, 10)
+            if q.get("filterByFormula"):                  # a list of the records named in OR(RECORD_ID()="rec..",...): fresh file links
+                if fault["records"]:
+                    return self._json(fault["records"], {"error": {"type": "LIST_RECORDS_ITERATOR_NOT_AVAILABLE", "message": "fault"}})
+                batch_calls["n"] += 1
+                ids = re.findall(r"rec\d{5}", q["filterByFormula"][0])
+                return self._json(200, {"records": [make_record(table, int(x[3:])) for x in ids if int(x[3:]) < total]})
             start = int(q.get("offset", ["0"])[0].replace("itr", "") or 0)
             size = int(q.get("pageSize", ["100"])[0])
             end = min(start + size, total)
