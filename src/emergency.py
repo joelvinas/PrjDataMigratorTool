@@ -425,6 +425,18 @@ def prepare_record_type(conn, state, env, tr, rt_item, rt_id, base_id, table_id,
     return True, pk_id
 
 
+def adoptable_default_name(result, reused_before, adopted, sent, atype, longest):
+    """Planning's default Name field ({id, name, type}) when an Airtable field called Name (any letter case) may use it instead of a CONFLICT- copy, else None.
+    Only on a record type this run just created (a reused one may hold values or a person's edits), only while the default field is still unused, only when its type is the type
+    the Airtable field would be created with, and only when the longest value fits a text field (owner, 9 December 2026)."""
+    if reused_before or sent.strip().lower() != "name" or atype != "text" or (longest is not None and longest > TEXT_MAX):
+        return None
+    for f in (result.get("prepare") or {}).get("defaults", []):
+        if f["name"].strip().lower() == "name" and f["type"] == atype and f["id"] not in adopted:
+            return f
+    return None
+
+
 def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=None, progress=None, should_stop=None, batch=None, reader=rl.read_extract, keep=None):
     """One Go run. `calls` is the CallLog already hooked to the transport's HTTP layer. Returns the result dict that the page shows and the reports are made from.
     keep: a dict that, when records failed, receives what diagnosing them needs (recorddiagnose.py): the failed list, the record type and the fields the records were built from.
@@ -496,6 +508,7 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
     cat = formula_catalog(conn, base_id)
     holds = link_holds(cat, table_id)                   # fields whose value comes through a link: skipped, listed for a person
     scoped = cat.out_of_scope                           # fields that rely on a table set out of scope: never created, listed with the decision that put them out
+    adopted_default = set()                             # IDs of Planning's default fields an Airtable field has taken over in this run
     deferred = {}                                       # formula field ID -> what it waits for (another table's fields)
 
     # ---- 2. the fields
@@ -639,6 +652,17 @@ def run_table(conn, base_id, table_id, ctx, tr, extract_dir, calls, fetch_doc=No
             ok2, wid, ptype = make_pre("Planning refused the formula field")
             if ok2:
                 loadable.append({"field_id": fid, "planning_id": wid, "kind": ptype, "options": {}, "linked_table_id": None, "single": False, "pass": "records", "raw": True})
+            continue
+        default_name = adoptable_default_name(result, reused_before, adopted_default, sent, atype, longest)
+        if default_name:                                                              # a NEW record type: Planning's own Name field is used, not CONFLICT-Name
+            it = _item(temp, "field", default_name["name"], rt_item["temp_id"], table_id, fid, atype, item_spec)
+            state.begin(it, env.name)
+            state.set(temp, env.name, default_name["id"])
+            adopted_default.add(default_name["id"])
+            row["note"] = ""                                                          # the CONFLICT- note no longer applies
+            row.update(attempt1="adopted", sent_name=default_name["name"], final_name=default_name["name"], final_type=default_name["type"], planning_field_id=default_name["id"], outcome="clean", reason="")
+            add_note("Planning's own %s field was used instead of creating a second one (a new record type only; the types match)" % nr.ref(default_name["name"], default_name["id"]))
+            loadable.append({"field_id": fid, "planning_id": default_name["id"], "kind": tm.kind(atype) or atype, "options": {}, "linked_table_id": None, "single": False, "pass": "records", "raw": False})
             continue
         chk = None
         if atype in tm.SELECT_KINDS:
