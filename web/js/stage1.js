@@ -571,7 +571,28 @@ async function loadExtractFiles() {
       el("td", {}, el("span", { class: "tag " + (bad ? "cap" : f.check === "matches profile" ? "done" : ""), text: f.check })), el("td", {}, el("code", { text: f.sha256.slice(0, 12) }))));
   });
   t.hidden = d.files.length === 0;
-  setMsg("exFilesSummary", d.files.length ? d.files.length + " file(s), " + fmt(d.total_records) + " records, " + fmtBytes(d.total_bytes) + " in total." + (d.total_attachment_files || d.total_attachment_failed ? " Attachment files: " + fmt(d.total_attachment_files) + " (" + fmtBytes(d.total_attachment_bytes) + ")" + (d.total_attachment_failed ? ", " + fmt(d.total_attachment_failed) + " failed (see the index files)." : ".") : "") : "No extracted files yet.", "");
+  setMsg("exFilesSummary", d.files.length ? d.files.length + " file(s), " + fmt(d.total_records) + " records, " + fmtBytes(d.total_bytes) + " in total." + (d.total_attachment_files || d.total_attachment_failed ? " Attachment files: " + fmt(d.total_attachment_files) + " (" + fmtBytes(d.total_attachment_bytes) + ")" + (d.total_attachment_failed ? ", " + fmt(d.total_attachment_failed) + " failed (use \"Check downloaded files\" below)." : ".") : "") : "No extracted files yet.", "");
+}
+
+const PROBLEM_TEXT = { download_failed: "download failed in Stage 1", not_recorded: "not recorded", file_missing: "file missing", size_differs: "size differs from the download", short_vs_airtable: "size differs from Airtable's", hash_differs: "changed since download" };
+
+async function checkAttachmentDownloads(verify) {
+  const q = verify ? "?verify=1" : "";
+  $("lnkAttDlCsv").href = "/api/export/attachment_download_report.csv" + q;
+  setMsg("attCheckSummary", verify ? "Checking and re-hashing every file..." : "Checking...", "");
+  const d = await api("GET", "/api/attachments/download-report" + q);
+  const T = d.totals, t = $("attCheckTable"), body = t.querySelector("tbody");
+  clear(body);
+  d.tables.filter((x) => x.indexed).forEach((x) => body.appendChild(el("tr", {}, el("td", { text: x.base_id + " / " + x.table_name }), el("td", { class: "num", text: fmt(x.files) }), el("td", { class: "num", text: fmt(x.ok) }),
+    el("td", { class: "num" }, x.problems ? el("span", { class: "tag cap", text: fmt(x.problems) }) : "0"),
+    el("td", { text: Object.keys(x.by_problem).sort().map((k) => fmt(x.by_problem[k]) + " " + (PROBLEM_TEXT[k] || k)).join("; ") }))));
+  t.hidden = !body.children.length;
+  const none = d.tables.filter((x) => !x.indexed).length;
+  const lines = [fmt(T.indexed) + " attachment file(s) indexed, " + fmt(T.ok) + " OK" + (T.verified ? " (hashes verified)" : " (sizes checked; hashes not re-read)") + ", " + fmt(T.problems) + " to download again (" + fmt(T.unique_to_download) + " distinct)."];
+  if (none) lines.push(none + " saved table(s) have no attachment index (saved without the download option), so nothing is known about their attachments.");
+  if (d.leftover_part_files) lines.push(fmt(d.leftover_part_files) + " unfinished .part file(s) are in the attachments folder (a stopped download); run the download again for that table.");
+  if (d.problems_total > d.problems.length) lines.push("The list holds the first " + fmt(d.problems.length) + " files; the .csv has all " + fmt(d.problems_total) + ".");
+  setMsg("attCheckSummary", lines.join(" "), T.problems ? "err" : "ok");
 }
 
 async function loadAttachmentStats() {
@@ -669,7 +690,7 @@ startPage("stage1", { onReadyChange, afterConnect }, () => {
   for (const id of ["linkTable", "regTable", "orderTable"]) sortableTable(id);
   $("linkTableFilter").addEventListener("change", () => { linkView.table = $("linkTableFilter").value; const d = $("linkTable")._data; if (d) renderLinkDirections(d); });
   $("linkHideDone").addEventListener("change", () => { linkView.hideDone = $("linkHideDone").checked; const d = $("linkTable")._data; if (d) renderLinkDirections(d); });
-  for (const id of ["resultsTable", "exFilesTable", "svTable", "attTypeTable", "attTableTable"]) watchSort(id);
+  for (const id of ["resultsTable", "exFilesTable", "svTable", "attTypeTable", "attTableTable", "attCheckTable"]) watchSort(id);
   $("btnRecompute").addEventListener("click", recompute);
   $("btnLinkRefresh").addEventListener("click", guard(() => loadLinkDirections(true)));
   $("btnLinkAccept").addEventListener("click", guard(acceptSuggestions));
@@ -681,6 +702,8 @@ startPage("stage1", { onReadyChange, afterConnect }, () => {
   $("btnCancel").addEventListener("click", cancelProfile);
   $("btnExtractDelete").addEventListener("click", deleteExtract);
   $("btnExtractRefresh").addEventListener("click", guard(loadExtractFiles));
+  $("btnAttCheck").addEventListener("click", guard(() => checkAttachmentDownloads(false)));
+  $("btnAttVerify").addEventListener("click", guard(() => checkAttachmentDownloads(true)));
   $("btnAttRefresh").addEventListener("click", guard(loadAttachmentStats));
   $("btnGraphSvg").addEventListener("click", downloadGraphSvg);
   $("btnGraphPng").addEventListener("click", downloadGraphPng);

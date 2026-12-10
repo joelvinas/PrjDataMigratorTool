@@ -75,6 +75,7 @@ import abandonoffer
 import fieldremoval
 import orchestrator
 import orchestrator_report
+import attachreport
 import extractcsv
 import recordload
 import rekey
@@ -3137,6 +3138,25 @@ def api_extract_files(_q=None):
             "total_attachment_files": sum((x.get("attachments") or {}).get("files", 0) for x in out),
             "total_attachment_bytes": sum((x.get("attachments") or {}).get("bytes", 0) for x in out),
             "total_attachment_failed": sum((x.get("attachments") or {}).get("failed", 0) for x in out)}
+
+
+def _download_report(q):
+    verify = (q.get("verify") or [""])[0] == "1"
+    with _manifest_lock:
+        m = _read_manifest()
+    return attachreport.build(extract_dir(), m["tables"], verify)
+
+
+def api_attachment_download_report(q):
+    """Which saved attachment files are missing, short or changed (so must be downloaded again). Counts, IDs and reasons only. verify=1 also re-hashes every file."""
+    r = _download_report(q)
+    return {"totals": r["totals"], "tables": r["tables"], "leftover_part_files": r["leftovers"], "problems": r["rows"][:2000], "problems_total": len(r["rows"])}
+
+
+def api_export_attachment_download_report(q):
+    r = _download_report(q)
+    body = _csv_bytes(attachreport.COLUMNS, [[row[c] for c in attachreport.COLUMNS] for row in r["rows"]])
+    return (body, "text/csv; charset=utf-8", {"Content-Disposition": 'attachment; filename="attachment_download_report_%s.csv"' % _stamp()})
 
 
 def api_extract_delete(body):
@@ -8270,7 +8290,7 @@ REDIRECTS = {"/index.html": "/"}  # the old single page; Setup is the home page 
 
 GET_ROUTES = {"/api/status": api_status, "/api/fieldselect/setup": api_fieldselect_setup, "/api/fieldselect/overview": api_fieldselect_overview, "/api/db/counts": api_db_counts, "/api/schema": api_schema_view,
               "/api/depgraph": api_depgraph_view, "/api/links/directions": api_link_directions, "/api/records/registry": api_records_registry, "/api/records/view": api_records_view, "/api/core/targets": api_core_targets, "/api/records/attachments": api_records_attachments, "/api/field-writers": api_field_writers, "/api/postman/guide": api_postman_guide, "/api/sandbox-plan": api_sandbox_plan, "/api/postman/collection.json": api_postman_collection, "/api/export/field_writers.csv": api_export_field_writers, "/api/profile/status": api_profile_status, "/api/loadtable/setup": api_loadtable_setup, "/api/loadtable/status": api_loadtable_status,
-              "/api/profile/results": api_profile_results, "/api/extract/files": api_extract_files, "/api/calllog": api_calllog, "/api/runbook": api_runbook,
+              "/api/profile/results": api_profile_results, "/api/extract/files": api_extract_files, "/api/attachments/download-report": api_attachment_download_report, "/api/export/attachment_download_report.csv": api_export_attachment_download_report, "/api/calllog": api_calllog, "/api/runbook": api_runbook,
               "/api/report.html": api_report_html, "/api/report.mhtml": api_report_mhtml,
               "/api/export/load_order.csv": api_export_load_order, "/api/export/profile.csv": api_export_profile,
               "/api/export/field_options.csv": api_export_field_options,
