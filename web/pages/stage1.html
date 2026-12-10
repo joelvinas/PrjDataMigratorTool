@@ -201,6 +201,13 @@
     <tbody></tbody>
   </table></div>
   <p class="hint">The page shows counts, sizes and checksums only. "Matches profile" compares the file's record count with the table's latest profile.</p>
+  <h3>Attachment download check</h3>
+  <p class="hint">Compares the attachment files on disk with what Stage 1 recorded for each one (<code>&lt;table&gt;.attachments.json</code>): files that failed to download, are missing, or are not the size recorded. "Verify hashes" also re-reads every file and compares its SHA-256 (slow for large files). Airtable publishes no checksum, so the hash proves a file has not changed since it was downloaded, and the size check is the only comparison with Airtable's own figure. To fetch the files listed, run step 5 again for that table with "Save every record" and "Also download the attachment files" ticked: files already complete are kept, and the others are fetched with fresh links. Nothing here calls Airtable. A table with no index was saved without the download option, so nothing is known about its attachments.</p>
+  <div class="row"><button id="btnAttCheck">Check downloaded files</button>
+    <button id="btnAttVerify">Check and verify hashes</button>
+    <a id="lnkAttDlCsv" class="btnlink" href="/api/export/attachment_download_report.csv">Download the failed-files list .csv</a></div>
+  <div id="attCheckSummary" class="msg"></div>
+  <div class="scroll"><table id="attCheckTable" class="grid compact" hidden><thead data-sort="text"><tr><th>Table</th><th class="num" data-sort="num">Files indexed</th><th class="num" data-sort="num">OK</th><th class="num" data-sort="num">To download again</th><th>Reasons</th></tr></thead><tbody></tbody></table></div>
   <div class="row">
     <label for="exBase">Delete files for</label>
     <select id="exBase"><option value="">All bases</option></select>
