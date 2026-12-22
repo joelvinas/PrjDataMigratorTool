@@ -88,7 +88,7 @@ conn.execute("INSERT INTO calc_formula_crosswalk (environment, category_id, para
 conn.commit()
 
 conn.row_factory = sqlite3.Row
-model = pw.build(conn)
+model = pw.build(conn, "dev", "ws1")
 conn.row_factory = None
 L = {r["field_id"]: r for r in model["lines"]}
 SH = pw.sheets(model)
@@ -98,11 +98,11 @@ check("the two sheets come in the stated order", [s[0] for s in SH] == list(pw.S
 check("the checklist holds every field not in Planning as itself (Stores was never run, so its plain fields too) and nothing built or removed",
       sorted(L) == sorted(["fldAtt", "fldBad", "fldCount", "fldDep", "fldLink", "fldLook", "fldNeg", "fldNoRun", "fldPre", "fldReads", "fldRoll", "fldStF", "fldStName", "fldStNum"]), sorted(L))
 check("not listed: built, removed, out of scope by proxy, out-of-scope table, a plain field Go created", not ({"fldCalc", "fldGone", "fldArchLink", "fldArchLook", "fldArchForm", "fldAmt", "fldArchF"} & set(L)), sorted(L))
-check("a lookup, rollup and count are step 2, after the links, with the definition", all(L[f]["phase"] == 2 and "links pass" in L[f]["after"] for f in ("fldLook", "fldRoll", "fldCount")) and
+check("a lookup, rollup and count are step 2, after the links, with the definition", all(L[f]["phase"] == 2 and L["fldLink"]["id"] in L[f]["after"] for f in ("fldLook", "fldRoll", "fldCount")) and
       "Sales[Store] -> Stores[Store Name Text]" in L["fldLook"]["todo"], L["fldLook"])
-check("a formula that reads a lookup is held back, step 3", L["fldReads"]["phase"] == 3 and "[Reads Lookup] (fldReads)" in L["fldReads"]["todo"], L["fldReads"])
+check("a formula that reads a lookup is held back, step 3", L["fldReads"]["phase"] == 3 and "[Reads Lookup]" in L["fldReads"]["todo"], L["fldReads"])
 check("a PRE- field says to replace it and delete the text field", L["fldPre"]["phase"] == 5 and "[PRE-Plus One] (pfPre)" in L["fldPre"]["todo"] and L["fldPre"]["code"] == "INVALID_DATA", L["fldPre"])
-check("a formula never run says to run Go first", L["fldNoRun"]["phase"] == 4 and "Run Go" in L["fldNoRun"]["todo"], L["fldNoRun"])
+check("a formula never run says to run Go first", L["fldNoRun"]["phase"] == 4 and "add a formula field" in L["fldNoRun"]["todo"], L["fldNoRun"])
 check("a refused ordinary field is listed with its error code", L["fldBad"]["category"] == "Other field" and L["fldBad"]["code"] == "BAD_TYPE" and "refused" in L["fldBad"]["why"], L["fldBad"])
 check("a link with no reference field is step 1, an attachment step 7", L["fldLink"]["phase"] == 1 and L["fldAtt"]["phase"] == 7, (L["fldLink"], L["fldAtt"]))
 check("the latest run per field wins (pre-converted over the earlier failed)", L["fldPre"]["code"] == "INVALID_DATA" and L["fldPre"]["planning_now"] == "[PRE-Plus One] (pfPre)", L["fldPre"])
@@ -119,8 +119,38 @@ check("a lookup of a computed field is Hard", pw.rate_lookup("lookup", True, Fal
 check("a PRE- replacement is at least Medium, an attachment is Hard, a refused plain field is Easy", lv["fldPre"] in ("Medium", "Hard") and lv["fldAtt"] == "Hard" and lv["fldBad"] == "Easy", lv)
 check("an undecided link direction makes the link Medium", pw.plain_line({"table": "T", "table_id": "t", "field": "F", "field_id": "f"}, {"field_id": "f", "field_name": "F", "data_type": "multipleRecordLinks", "linked_table_id": "u"}, lambda x: x, None, False, False)["level"] == "Medium")
 
+# ---- the "what to do" sentences name Planning's own things (Workspace, record type, field, with IDs), the columns before them keep the Airtable audit trail
+T = L["fldPre"]["todo"]
+check("a sentence names the Workspace and the record type by Planning name and ID, and the field by the name sent", "the record type [Sales] (rtSales) in the Workspace [dev] (ws1)" in T and "[PRE-Plus One] (pfPre)" in T, T)
+check("no Airtable ID is in a 'what to do' or 'do this after' sentence", not any(i in (r["todo"] + " " + r["after"]) for r in model["lines"] for i in ("tblSales", "tblStores", "tblArch") + tuple(L)), [(r["field_id"], r["todo"]) for r in model["lines"] if any(i in r["todo"] for i in L)][:2])
+check("a field not in Planning yet is named with no ID (it has none), a table with no record type likewise", "[Receipt]" in L["fldAtt"]["todo"] and "the record type [Sales] (rtSales)" in L["fldAtt"]["todo"] and "the record type [Stores] in the Workspace [dev] (ws1)" in L["fldStF"]["todo"], (L["fldAtt"]["todo"], L["fldStF"]["todo"]))
+check("a link names its target record type the same way", "points to the record type [Stores] in the Workspace [dev] (ws1)" in L["fldLink"]["todo"], L["fldLink"]["todo"])
+check("the Actions rows keep the Airtable Table, Table ID, Field and Field ID for the audit", [r for r in S["Actions"][1] if r[0] == L["fldPre"]["id"]][0][2:6] == ["Sales", "tblSales", "Plus One", "fldPre"], [r for r in S["Actions"][1] if r[0] == L["fldPre"]["id"]][0][:7])
+conn.execute("INSERT INTO load_id_map (temp_id, environment, workspace_id, workspace_key, system, kind, base_id, table_id, airtable_field_id, name, workfront_id, status) "
+             "VALUES ('P-F-fldAmt', 'dev', 'ws1', 'ws1', 'planning', 'field', ?, 'tblSales', 'fldAmt', 'Amount Planning', 'pfAmt2', 'created')", (B,)); conn.commit()
+conn.row_factory = sqlite3.Row
+m3 = pw.build(conn, "dev", "ws1", "Dev Space"); conn.row_factory = None
+L3 = {r["field_id"]: r for r in m3["lines"]}
+check("a definition reads the Planning names of the fields it uses, and the Airtable definition stays in the audit column", "Sales[Amount Planning]" in L3["fldNoRun"]["todo"] and "the Workspace [Dev Space] (ws1)" in L3["fldNoRun"]["todo"] and
+      "Sales[Amount]" in L3["fldNoRun"]["definition"], (L3["fldNoRun"]["todo"], L3["fldNoRun"]["definition"]))
+conn.execute("DELETE FROM load_id_map WHERE temp_id='P-F-fldAmt'"); conn.commit()
+
+# ---- phases and dependencies, all inside the workbook
+check("an action that needs nothing is Phase 1 and says it can start now; the link is Phase 1, waiting only for the target record type", L["fldLink"]["step"] == 1 and L["fldLink"]["after_ids"] == [] and "record type of the table it links to" in L["fldLink"]["after"], L["fldLink"]["after"])
+check("a lookup, rollup and count wait for their link by ID and sit in the phase after it", all(L[f]["step"] == L["fldLink"]["step"] + 1 and L["fldLink"]["id"] in L[f]["after_ids"] for f in ("fldLook", "fldRoll", "fldCount")), [(f, L[f]["step"], L[f]["after_ids"]) for f in ("fldLook", "fldRoll", "fldCount")])
+check("a formula reading a lookup comes after the lookup; one reading a formula comes after that formula", L["fldReads"]["step"] == L["fldLook"]["step"] + 1 and L["fldLook"]["id"] in L["fldReads"]["after_ids"] and
+      L["fldDep"]["step"] == L["fldNeg"]["step"] + 1 and L["fldNeg"]["id"] in L["fldDep"]["after_ids"], (L["fldReads"]["step"], L["fldDep"]["step"]))
+check("a 'do this after' names IDs of this list with the field name, and no tool or page", all(("PC-" in r["after"]) == bool(r["after_ids"]) for r in model["lines"]) and
+      not any(w in (r["after"] + r["todo"]) for r in model["lines"] for w in ("Git-R-Done", "Go ", "links pass", "Run everything", "Link directions page", "steps 1 and 2", "above")), [(r["id"], r["after"]) for r in model["lines"] if "links pass" in r["after"]])
+check("every ID a line waits for is in the list and in an earlier phase", all(i in {x["id"] for x in model["lines"]} and next(x["step"] for x in model["lines"] if x["id"] == i) < r["step"] for r in model["lines"] for i in r["after_ids"]))
+check("a table with no record type there says the record type must be created first", "record type [Stores] exists in this Workspace" in L["fldStF"]["after"], L["fldStF"]["after"])
+check("the Actions sheet carries the Phase and the Summary counts each phase", S["Actions"][0][ord(pw.PHASE_COL) - 65] == "Phase" and [r for r in S["Actions"][1] if r[0] == L["fldDep"]["id"]][0][ord(pw.PHASE_COL) - 65] == L["fldDep"]["step"] and
+      any(r[0] == "By phase" and r[1] == "Phase 2" for r in S["Summary"][1]), S["Actions"][0])
+check("the markdown has a Work in phases section", b"## Work in phases" in pw.markdown(model) and b"**Phase 1**" in pw.markdown(model))
+
 # ---- the Workspace of each line
-check("a line of a table whose record type was created is in that Workspace; one with no record type says so", L["fldNoRun"]["workspaces"] == ["dev / Workspace ws1"] and L["fldStF"]["workspaces"] == [pw.NO_WORKSPACE], (L["fldNoRun"]["workspaces"], L["fldStF"]["workspaces"]))
+check("every line is in the ONE chosen Workspace, and a table with no record type there is named", all(r["workspaces"] == ["dev / Workspace ws1"] for r in model["lines"]) and model["workspace"]["label"] == "dev / Workspace ws1" and
+      [t["table_id"] for t in model["no_record_type"]] == ["tblStores"] and model["no_record_type"][0]["fields"] == 3, (model["workspace"], model["no_record_type"]))
 check("the Actions sheet and the markdown carry the Workspace", [r for r in S["Actions"][1] if r[0] == L["fldNoRun"]["id"]][0][1] == "dev / Workspace ws1", S["Actions"][1][0][:3])
 
 # ---- the sheets
@@ -144,14 +174,14 @@ check("safe_cell puts an apostrophe before = + - @ and leaves a Formula alone", 
 x1, x2 = pw.xlsx_bytes(SH), pw.xlsx_bytes(pw.sheets(model))
 check("the workbook is byte-identical on two runs", x1 == x2)
 conn.row_factory = sqlite3.Row
-x3 = pw.xlsx_bytes(pw.sheets(pw.build(conn)))
+x3 = pw.xlsx_bytes(pw.sheets(pw.build(conn, "dev", "ws1")))
 conn.row_factory = None
 check("a rebuild from the database gives the same bytes", x1 == x3)
 z = zipfile.ZipFile(io.BytesIO(x1))
 check("every part is well-formed XML, with a filter and a frozen heading per sheet", all(ET.fromstring(z.read(n)) is not None for n in z.namelist()) and
       all(b"<autoFilter" in z.read("xl/worksheets/sheet%d.xml" % i) and b'state="frozen"' in z.read("xl/worksheets/sheet%d.xml" % i) for i in (1, 2)), z.namelist())
 s1 = z.read("xl/worksheets/sheet1.xml").decode()
-check("the Actions sheet has a Status drop-down, a Difficulty drop-down and numeric hours", s1.count("<dataValidation ") == 4 and 'sqref="L2:L2000"' in s1 and "Not started,In progress,Blocked,Done" in s1 and 'type="decimal"' in s1 and 'sqref="N2:N2000"' in s1, s1[-900:])
+check("the Actions sheet has a Status drop-down, a Difficulty drop-down and numeric hours", s1.count("<dataValidation ") == 4 and 'sqref="M2:M2000"' in s1 and "Not started,In progress,Blocked,Done" in s1 and 'type="decimal"' in s1 and 'sqref="O2:O2000"' in s1, s1[-900:])
 s2 = z.read("xl/worksheets/sheet2.xml").decode()
 check("the Summary holds real formulas, and the workbook recalculates on opening", "<f>COUNTA(Actions!$A$2:$A$2000)</f>" in s2 and "<f>COUNTIF(" in s2 and "SUMIFS(" in s2 and b'fullCalcOnLoad="1"' in z.read("xl/workbook.xml"))
 check("zip entries carry a fixed timestamp", {i.date_time for i in z.infolist()} == {pw.FIXED_TIME})
@@ -160,12 +190,34 @@ check("the CSV fallback is the Actions sheet alone, with its header", c1 == pw.a
 
 # ---- the markdown (the default format)
 conn2 = sqlite3.connect(dbpath); conn2.row_factory = sqlite3.Row
-md = pw.markdown(pw.build(conn2)).decode("utf-8"); conn2.close()
+md = pw.markdown(pw.build(conn2, "dev", "ws1")).decode("utf-8"); conn2.close()
 check("the markdown is deterministic and has a summary by difficulty", md == pw.markdown(model).decode("utf-8") and "| Easy | 8 |" in md and "| **Total** | **14** |" in md, md[:600])
 check("each field is an item with its ID, its rating and a bracketed name, and the markdown holds no hours blank", all(("- **%s** " % r["id"]) in md for r in model["lines"]) and "- **PC-001** [" in md and "Hours" not in md.replace("Estimated hours", "") and "[Store Name] (fldLook)" in md, md[md.index("## [Sales]"):][:900])
+check("the markdown names its Workspace and the table with no record type there", md.startswith("# Planning checklist: dev / Workspace ws1") and "Table [Stores] (tblStores) has no record type in this Workspace yet" in md, md[:300])
 check("the markdown names the table left out, with who and why", "Table [Archive] (tblArch) is out of scope" in md and "no longer used" in md, md[-700:])
 check("the markdown carries no record value or Planning error text", SECRET not in md and "Planning said" not in md)
 check("a formula's definition sits in backticks on one line", "  - Definition: `Sales[Negative] + 1`" in md, md[:200])
+
+# ---- ONE Workspace at a time: another stage's Workspace holds nothing of dev's
+conn.row_factory = sqlite3.Row
+uat = pw.build(conn, "uat", "wsU")
+conn.row_factory = None
+check("a Workspace with no record types lists every in-scope field as not made, with every table named as having no record type", len(uat["lines"]) >= len(model["lines"]) and
+      {t["table_id"] for t in uat["no_record_type"]} == {"tblSales", "tblStores"} and not uat["workspace"]["has_record_types"], (len(uat["lines"]), uat["no_record_type"]))
+check("what dev made (a PRE- field, a refusal's error code) is not carried into uat", {r["field_id"]: r["code"] for r in uat["lines"]}.get("fldPre") in ("", None) and {r["field_id"]: r["code"] for r in uat["lines"]}.get("fldBad") in ("", None) and
+      all(r["workspaces"] == ["uat / Workspace wsU"] for r in uat["lines"]), [(r["field_id"], r["code"]) for r in uat["lines"]][:6])
+conn.execute("INSERT INTO load_id_map (temp_id, environment, workspace_id, workspace_key, system, kind, base_id, table_id, name, workfront_id, status) "
+             "VALUES ('P-T-tblSales', 'uat', 'wsU', 'wsU', 'planning', 'record_type', ?, 'tblSales', 'Sales', 'rtSalesU', 'created')", (B,))
+conn.commit()
+conn.row_factory = sqlite3.Row
+uat2, dev2 = pw.build(conn, "uat", "wsU"), pw.build(conn, "dev", "ws1")
+conn.row_factory = None
+U, D2 = {r["field_id"]: r for r in uat2["lines"]}, {r["field_id"]: r for r in dev2["lines"]}
+check("with the table in both Workspaces, a result is tied to the Workspace holding its Planning field: dev keeps its PRE- field, uat has not got it", D2["fldPre"]["category"] == "Replace a PRE- field" and U["fldPre"]["category"] != "Replace a PRE- field" and
+      U["fldPre"]["code"] in ("", None) and D2["fldPre"]["code"] == "INVALID_DATA", (U["fldPre"], D2["fldPre"]["code"]))
+check("each Workspace's files carry its own stage and Workspace ID", pw.file_stem(uat2) == "uat_wsU" and pw.file_stem(dev2) == "dev_ws1")
+check("the Workspace choices are what the loader made, sorted", pw.workspace_choices(conn) == [("dev", "ws1"), ("uat", "wsU")], pw.workspace_choices(conn))
+conn.execute("DELETE FROM load_id_map WHERE temp_id='P-T-tblSales' AND environment='uat'"); conn.commit()
 
 # ---- no record value, no token
 blob = x1 + c1 + b"".join(z.read(n) for n in z.namelist())
@@ -176,12 +228,13 @@ check("the error code is carried (in the markdown, where the detail is)", b"INVA
 conn.close()
 before = os.path.getsize(dbpath)
 out = os.path.join(tmp, "out")
-rc = pw.main(["--db", dbpath, "--out", out, "--format", "all"])
-check("the command line writes both files and leaves the database alone", rc == 0 and sorted(os.listdir(out)) == ["planning_actions.csv", "planning_actions.xlsx", "planning_checklist.md"] and os.path.getsize(dbpath) == before, os.listdir(out))
-check("the file the command line writes equals the one built in memory", open(os.path.join(out, "planning_actions.xlsx"), "rb").read() == x1)
-rc2 = pw.main(["--db", dbpath, "--out", os.path.join(tmp, "out2")])
-check("the default writes the two files: the markdown and the workbook", rc2 == 0 and sorted(os.listdir(os.path.join(tmp, "out2"))) == ["planning_actions.xlsx", "planning_checklist.md"])
-check("a missing database is refused", pw.main(["--db", os.path.join(tmp, "nope.db"), "--out", out]) == 2)
+rc = pw.main(["--db", dbpath, "--out", out, "--format", "all", "--stage", "dev", "--workspace", "ws1"])
+check("the command line writes the files named for the Workspace and leaves the database alone", rc == 0 and sorted(os.listdir(out)) == ["planning_actions_dev_ws1.csv", "planning_actions_dev_ws1.xlsx", "planning_checklist_dev_ws1.md"] and os.path.getsize(dbpath) == before, os.listdir(out))
+check("the file the command line writes equals the one built in memory", open(os.path.join(out, "planning_actions_dev_ws1.xlsx"), "rb").read() == x1)
+rc2 = pw.main(["--db", dbpath, "--out", os.path.join(tmp, "out2"), "--stage", "dev"])
+check("the default writes the two files, and a stage with one Workspace needs no --workspace", rc2 == 0 and sorted(os.listdir(os.path.join(tmp, "out2"))) == ["planning_actions_dev_ws1.xlsx", "planning_checklist_dev_ws1.md"])
+check("no stage named is refused: the command line never lists every Workspace at once", pw.main(["--db", dbpath, "--out", os.path.join(tmp, "out3")]) == 2 and not os.path.exists(os.path.join(tmp, "out3")))
+check("a missing database is refused", pw.main(["--db", os.path.join(tmp, "nope.db"), "--out", out, "--stage", "dev"]) == 2)
 src = open(os.path.join(ROOT, "src", "planningchecklist.py"), encoding="utf-8").read()
 check("the module sends nothing: no network or HTTP import", not any(w in src for w in ("import urllib.request", "import http", "import socket", "workfronthttp", "requests")))
 

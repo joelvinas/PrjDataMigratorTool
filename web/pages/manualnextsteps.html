@@ -23,12 +23,19 @@
 <main>
 <section class="card context" id="ctxCard">
   <h2>Manual next steps</h2>
+  <div class="formgrid">
+    <label for="stageSel">Planning stage</label>
+    <div class="cell"><select id="stageSel"><option value="">(none defined)</option></select></div>
+    <label for="wsId">Workspace ID (from config.json)</label>
+    <div class="cell"><output id="wsId" class="wsid" aria-live="polite">(not read yet)</output></div>
+  </div>
   <div class="row" id="downloads">
-    <a id="dlMd" href="/api/planning/checklist?format=md" download="planning_checklist.md">Download planning_checklist.md</a>
-    <a id="dlXlsx" href="/api/planning/checklist?format=xlsx" download="planning_actions.xlsx">Download planning_actions.xlsx</a>
-    <a id="dlCsv" href="/api/planning/checklist?format=csv" download="planning_actions.csv">or the actions as CSV</a>
+    <a id="dlMd" href="/api/planning/checklist?format=md">Download the markdown (this Workspace)</a>
+    <a id="dlXlsx" href="/api/planning/checklist?format=xlsx">Download the workbook (this Workspace)</a>
+    <a id="dlCsv" href="/api/planning/checklist?format=csv">or the actions as CSV</a>
     <button id="btnList" type="button" disabled>Read the database again</button>
   </div>
+  <p class="hint"><strong>One Workspace at a time.</strong> The list, the summary and the files are for the stage you pick, in that stage's Workspace only: what dev made says nothing about uat or production, and the file names carry the stage and Workspace ID.</p>
   <p class="hint"><strong>The markdown</strong> is for reading: for every action, why it was not created, what to do, what must come first, the definition and why it got its rating. <strong>The workbook</strong> is for tracking: one row per action with the same ID, a Status drop-down, Assigned to, Estimated and Actual hours, and a Summary sheet that totals them. The same files can be made without the website: <code>python src/planningchecklist.py --db &lt;path&gt; --out &lt;folder&gt;</code>.</p>
   <p class="hint">What the build did <strong>not</strong> create in Workfront Planning, why, and what a person does by hand next: lookups, rollups and counts (Planning's API cannot create them), formulas held back, refused or loaded as PRE- text, link fields still without a reference field, attachments, and any other field Go was refused or has not tried. Each action has an <strong>Easy, Medium or Hard</strong> rating, a provisional rule that counts steps, not hours.</p>
   <p class="hint">The list loads by itself from the <strong>results the earlier runs saved in the database</strong>. It needs no Git-R-Done or Run everything to be running, and nothing is sent to Airtable, Planning or Core. It holds names, IDs, types, formula text, reasons and error codes, never a record value. Tables set out of scope, fields out of scope by proxy, removed fields and merged fields are named, never dropped silently.</p>
@@ -36,11 +43,12 @@
 </section>
 
 <section class="card" id="sumCard" hidden aria-live="polite">
-  <h2>Remaining by Workspace</h2>
+  <h2>Remaining in this Workspace</h2>
   <div id="sumMsg" class="msg"></div>
   <div class="tablewin fit" id="sumWin"><table id="sumGrid" class="grid compact">
     <thead><tr><th data-sort="text">Workspace</th><th data-sort="num">Easy</th><th data-sort="num">Medium</th><th data-sort="num">Hard</th><th data-sort="num">Total</th></tr></thead><tbody></tbody>
   </table></div>
+  <ul id="noRtList" class="hint"></ul>
   <h3>Left out of this list</h3>
   <ul id="leftList" class="hint"></ul>
 </section>
@@ -52,11 +60,13 @@
     <div class="cell"><select id="fTable"><option value="">(all)</option></select></div>
     <label for="fCat">Category</label>
     <div class="cell"><select id="fCat"><option value="">(all)</option></select></div>
+    <label for="fPhase">Phase</label>
+    <div class="cell"><select id="fPhase"><option value="">(all)</option></select></div>
     <label for="fLevel">Difficulty</label>
     <div class="cell"><select id="fLevel"><option value="">(all)</option><option>Easy</option><option>Medium</option><option>Hard</option></select> <span id="shown" class="hint" aria-live="polite"></span></div>
   </div>
   <div class="tablewin" id="listWin"><table id="listGrid" class="grid compact">
-    <thead><tr><th>ID</th><th>Table</th><th>Field</th><th>Category</th><th>Difficulty</th><th>Why it was not created</th><th>What to do in Planning</th><th>Do this after</th><th>Why this rating</th></tr></thead><tbody></tbody>
+    <thead><tr><th>ID</th><th>Table</th><th>Field</th><th>Category</th><th>Phase</th><th>Difficulty</th><th>Why it was not created</th><th>What to do in Planning</th><th>Do this after</th><th>Why this rating</th></tr></thead><tbody></tbody>
   </table></div>
 </section>
 </main>

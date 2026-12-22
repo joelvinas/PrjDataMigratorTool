@@ -7239,19 +7239,31 @@ def api_prune_recalc_csv(q):
 # by hand there, and an Easy / Medium / Hard rating per line. READ-ONLY: it reads the database and sends nothing to Airtable, Planning or Core. Names, IDs, types, formula text,
 # reasons and error codes only: never a record value, a token or Planning's error text.
 # --------------------------------------------------------------------------
+def _mn_workspace(q):
+    """The stage menu and the ONE Workspace a checklist is for: the stage the query names (else dev, else the first defined) and that stage's Workspace ID from config.json. Never a token."""
+    out = _em_stage_setup({}, q)
+    if not out["configured"]:
+        raise AppError(out["problem"] or "No Planning stage is configured in config.json (section workfront.planning).")
+    return out
+
+
 def api_planning_checklist(q):
     fmt = (q.get("format") or ["md"])[0]
     if fmt not in ("md", "xlsx", "csv"):
         raise AppError("The format is md (the detail), xlsx (the tracking workbook) or csv (its Actions sheet).")
+    ws = _mn_workspace(q)
     with db() as conn:
-        data, ctype, name = planningchecklist.files(conn, fmt)
+        data, ctype, name = planningchecklist.files(conn, ws["stage"], ws["workspace_id"], fmt, ws["stage_info"][ws["stage"]]["label"])
     return (data, ctype, {"Content-Disposition": 'attachment; filename="%s"' % name})
 
 
-def api_manualnextsteps_list(_q=None):
-    """The Manual steps page: the checklist lines and what is left out, as JSON. Read-only; names, IDs, types, definitions, reasons and error codes only."""
+def api_manualnextsteps_list(q=None):
+    """The Manual steps page: the stage menu, and the checklist lines of the ONE chosen Workspace with what is left out, as JSON. Read-only; names, IDs, types, definitions, reasons and error codes only."""
+    ws = _mn_workspace(q or {})
     with db() as conn:
-        return planningchecklist.page_data(planningchecklist.build(conn))
+        out = planningchecklist.page_data(planningchecklist.build(conn, ws["stage"], ws["workspace_id"], ws["stage_info"][ws["stage"]]["label"]))
+    out.update(stages=ws["stages"], stage_info=ws["stage_info"], stage=ws["stage"], workspace_id=ws["workspace_id"])
+    return out
 
 
 # --------------------------------------------------------------------------

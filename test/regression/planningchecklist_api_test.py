@@ -17,6 +17,7 @@ def post(p, b):
 import loadtable_fixture as fx
 from loadtable_fixture import BASE, TOKEN, DBF
 srv = fx.start()
+orig = fx.set_config()                       # the stage blocks (dev, uat, production) the stage picker reads
 try:
     fx.build()
     d = sqlite3.connect(DBF)
@@ -24,11 +25,13 @@ try:
     d.execute("insert into airtable_fields(base_id, table_id, table_name, field_id, field_name, data_type, source_link_field_id, source_field_id, result_type) values (?, 'tA', 'Orders', 'fA8', 'Customer Name Lookup', 'multipleLookupValues', 'fA4', 'fB1', 'singleLineText')", (BASE,))
     d.execute("insert into emergency_field_results (run_id, run_at, base_id, table_id, airtable_field_id, airtable_field_name, airtable_type, outcome, error_code, error_text) "
               "values ('E1', '2026-12-02 10:00:00', ?, 'tA', 'fA9', 'Double', 'formula', 'pre-converted', 'INVALID_DATA', 'Planning rejected SECRETVALUE order 1')", (BASE,))
+    d.execute("insert into load_id_map(temp_id, environment, workspace_id, workspace_key, system, kind, base_id, table_id, name, workfront_id, status) "
+              "values ('P-T-tA', 'dev', 'wsDev', 'wsDev', 'planning', 'record_type', ?, 'tA', 'Orders', 'rtOrders', 'created')", (BASE,))       # Orders has a record type in the dev Workspace, so its results count there
     d.commit(); d.close()
     post("/api/db/connect", {"path": DBF})
 
     s, data, h = get("/api/planning/checklist?format=xlsx")
-    check("the workbook downloads as planning_actions.xlsx", s == 200 and "planning_actions.xlsx" in h.get("Content-Disposition", "") and "spreadsheetml" in h.get("Content-Type", ""), (s, h))
+    check("the workbook downloads named for the stage and Workspace (the default stage is dev)", s == 200 and "planning_actions_dev_wsDev.xlsx" in h.get("Content-Disposition", "") and "spreadsheetml" in h.get("Content-Type", ""), (s, h, data[:300]))
     z = zipfile.ZipFile(io.BytesIO(data))
     wb = z.read("xl/workbook.xml").decode()
     check("it holds the two sheets in order", wb.index('name="Actions"') < wb.index('name="Summary"'), wb[:400])
@@ -38,14 +41,23 @@ try:
     s2, data2, _h = get("/api/planning/checklist?format=xlsx")
     check("a second download is byte-identical", s2 == 200 and data2 == data)
     s3, csvz, h3 = get("/api/planning/checklist?format=csv")
-    check("the csv format is the Actions sheet alone", s3 == 200 and "planning_actions.csv" in h3.get("Content-Disposition", "") and csvz.decode("utf-8-sig").startswith("ID,Workspace,Table,Table ID,Field"), csvz[:120])
+    check("the csv format is the Actions sheet alone", s3 == 200 and "planning_actions_dev_wsDev.csv" in h3.get("Content-Disposition", "") and csvz.decode("utf-8-sig").startswith("ID,Workspace,Table,Table ID,Field"), csvz[:120])
     s4, mdb, h4 = get("/api/planning/checklist")
-    check("the default download is markdown, with item IDs and no error text", s4 == 200 and "planning_checklist.md" in h4.get("Content-Disposition", "") and b"- **PC-001**" in mdb and b"INVALID_DATA" in mdb and b"SECRETVALUE" not in mdb, (s4, mdb[:300]))
+    check("the default download is markdown, with item IDs and no error text", s4 == 200 and "planning_checklist_dev_wsDev.md" in h4.get("Content-Disposition", "") and b"- **PC-001**" in mdb and b"INVALID_DATA" in mdb and b"SECRETVALUE" not in mdb, (s4, mdb[:300]))
     s5, lst, _h5 = get("/api/manualnextsteps/list")
     j = json.loads(lst)
     ids = {r["field_id"]: r for r in j["lines"]}
     check("the page list holds both computed fields, with IDs, ratings and sentences", s5 == 200 and "fA9" in ids and "fA8" in ids and all(r["id"].startswith("PC-") and r["level"] in ("Easy", "Medium", "Hard") and r["todo"] for r in j["lines"]), j["lines"][:1])
     check("the page list carries the error code but no Planning error text, token or record value", ids["fA9"]["code"] == "INVALID_DATA" and b"SECRETVALUE" not in lst and TOKEN.encode() not in lst)
+    check("the list is for the one Workspace: the stage menu, the chosen stage and its Workspace ID", j["stage"] == "dev" and j["workspace_id"] == "wsDev" and j["workspace"]["label"] == "dev / Workspace wsDev" and
+          {"dev", "uat", "production"} <= set(j["stages"]) and all(r["workspaces"] == ["dev / Workspace wsDev"] for r in j["lines"]), (j["stage"], j["workspace_id"], j["stages"]))
+    su, lu, _hu = get("/api/manualnextsteps/list?stage=production")
+    ju = json.loads(lu)
+    check("another stage gives that stage's Workspace only, and its files are named for it", su == 200 and ju["workspace_id"] == "wsProd" and all(r["workspaces"] == ["production / Workspace wsProd"] for r in ju["lines"]) and
+          "planning_checklist_production_wsProd.md" in get("/api/planning/checklist?format=md&stage=production")[2].get("Content-Disposition", ""), (su, ju["workspace_id"]))
+    check("a stage config.json does not define is refused", get("/api/manualnextsteps/list?stage=sandbox9")[0] == 400 and get("/api/planning/checklist?stage=sandbox9")[0] == 400)
+    check("the page has the stage picker and the script re-reads on a change", b'id="stageSel"' in get("/manualnextsteps")[1] and b'stageSel").addEventListener("change"' in get("/manualnextsteps.js")[1])
+    check("each line has a phase and the IDs it waits for", all(isinstance(r["step"], int) and r["step"] >= 1 and isinstance(r["after_ids"], list) for r in j["lines"]) and ids["fA8"]["step"] >= 1, j["lines"][:1])
     check("the page list says what is left out", set(j["left"]) == {"proxy", "removed", "merged", "built"} and isinstance(j["left_tables"], list), j["left"])
     sp, page, hp = get("/manualnextsteps")
     sj, js, _hj = get("/manualnextsteps.js")
@@ -59,6 +71,7 @@ try:
     slog = open("server.log", encoding="utf-8", errors="replace").read() if os.path.exists("server.log") else ""
     check("no token in the server's log", TOKEN not in slog)
 finally:
+    open("config.json", "w", encoding="utf-8").write(orig)
     srv.shutdown()
 
 print("ALL OK" if ok else "SOME FAILED")
