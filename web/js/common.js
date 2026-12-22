@@ -217,6 +217,7 @@ const NAV_PAGES = [
   { key: "loadtable", href: "/loadtable", label: "Load a table", sub: "One table into Planning, step by step" },
   { key: "emergency", href: "/emergency", label: "\u{1F6A8} Git-R-Done", sub: "One table, whatever works" },
   { key: "runall", href: "/runall", label: "Run everything", sub: "Every table, in rounds, until done" },
+  { key: "manualnextsteps", href: "/manualnextsteps", label: "Manual next steps", sub: "What is left to create in Planning, by hand" },
   { key: "reports", href: "/reports", label: "Migration reports", sub: "Overview and every report as one zip" },
   { key: "rekey", href: "/rekey", label: "Re-key record types", sub: "After the data is validated" },
   { key: "corefields", href: "/corefields", label: "Core fields in bulk", sub: "Custom fields from a CSV, with crosswalk" },

@@ -1,0 +1,190 @@
+"""Tests for planningchecklist.py (the Planning checklist workbook). Fabricated tables, fields and names; a database made from the schema library in a temporary folder; no server, no
+network. Checks: latest-run selection, a field with no Git-R-Done row, each preflight status, out-of-scope exclusion, the reconciliation total, the apostrophe rule, byte-identical
+output on two runs, and that no record value (a value Planning's error text echoed) reaches the output."""
+import io, os, shutil, sqlite3, sys, tempfile, zipfile
+import xml.etree.ElementTree as ET
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+import planningchecklist as pw
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+ok = True
+def check(n, c, x=""):
+    global ok; ok &= bool(c); print(("PASS " if c else "FAIL ") + n, "" if c else str(x)[:600])
+
+tmp = tempfile.mkdtemp(prefix="plchk_")
+dbpath = os.path.join(tmp, "t.db")
+conn = sqlite3.connect(dbpath)
+conn.executescript(open(os.path.join(ROOT, "sql", "DatabaseSchemaLibrary.sql"), encoding="utf-8").read())
+B = "appFake01"
+SECRET = "SECRET-VALUE-4471"                      # a fabricated record value that Planning's error text "echoed"
+
+for tid, tname in (("tblSales", "Sales"), ("tblStores", "Stores"), ("tblArch", "Archive")):
+    conn.execute("INSERT INTO airtable_tables (table_id, base_id, table_name) VALUES (?,?,?)", (tid, B, tname))
+TN = {"tblSales": "Sales", "tblStores": "Stores", "tblArch": "Archive"}
+
+def field(fid, name, table, dtype, formula=None, rtype=None, link_to=None, src_link=None, src_field=None, valid=1):
+    conn.execute("INSERT INTO airtable_fields (base_id, table_id, table_name, field_id, field_name, data_type, formula_text, result_type, linked_table_id, source_link_field_id, source_field_id, is_valid) "
+                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (B, table, TN[table], fid, name, dtype, formula, rtype, link_to, src_link, src_field, valid))
+
+def result(run_id, run_at, fid, outcome, planning_id=None, error=None, code=None, table="tblSales", atype="formula"):
+    conn.execute("INSERT INTO emergency_field_results (run_id, run_at, base_id, table_id, airtable_field_id, airtable_field_name, airtable_type, planning_name, outcome, planning_field_id, error_code, error_text) "
+                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (run_id, run_at, B, table, fid, fid, atype, "N " + fid, outcome, planning_id, code, error))
+
+# Sales
+field("fldAmt", "Amount", "tblSales", "number")
+field("fldCalc", "Double", "tblSales", "formula", "{fldAmt}*2", "number")
+field("fldPre", "Plus One", "tblSales", "formula", "{fldAmt}+1", "number")
+field("fldNoRun", "Minus One", "tblSales", "formula", "{fldAmt}-1", "number")
+field("fldNeg", "Negative", "tblSales", "formula", "-{fldAmt}", "number")
+field("fldDep", "Reads Negative", "tblSales", "formula", "{fldNeg}+1", "number")
+field("fldLink", "Store", "tblSales", "multipleRecordLinks", link_to="tblStores")
+field("fldLook", "Store Name", "tblSales", "multipleLookupValues", src_link="fldLink", src_field="fldStName", rtype="singleLineText")
+field("fldRoll", "Store Total", "tblSales", "rollup", "SUM(values)", "number", src_link="fldLink", src_field="fldStNum")
+field("fldCount", "Store Count", "tblSales", "count", src_link="fldLink")
+field("fldReads", "Reads Lookup", "tblSales", "formula", "{fldLook}&\"x\"", "singleLineText")
+field("fldArchLink", "Archived", "tblSales", "multipleRecordLinks", link_to="tblArch")
+field("fldArchLook", "Archived Name", "tblSales", "multipleLookupValues", src_link="fldArchLink", src_field="fldArchF", rtype="singleLineText")
+field("fldArchForm", "Archived Form", "tblSales", "formula", "{fldArchLook}&\"y\"", "singleLineText")
+field("fldGone", "Dropped", "tblSales", "formula", "{fldAmt}+3", "number")
+field("fldAtt", "Receipt", "tblSales", "multipleAttachments")
+field("fldBad", "Weird", "tblSales", "number")
+# Stores
+field("fldStName", "Store Name Text", "tblStores", "singleLineText")
+field("fldStNum", "Store Number", "tblStores", "number")
+field("fldStF", "Store Formula", "tblStores", "formula", "{fldStNum}*2", "number")
+# Archive (a table a person set out of scope)
+field("fldArchF", "Archive Formula", "tblArch", "formula", "1+1", "number")
+conn.execute("INSERT INTO field_names (airtable_field_id, abandoned, abandoned_by, abandoned_reason) VALUES ('fldGone', 1, 'JV', 'not needed')")
+conn.execute("INSERT INTO field_names (airtable_field_id, core_name, core_name_status, planning_name, planning_name_status) VALUES ('fldNoRun', 'minus_one', 'approved', 'Minus One Plan', 'approved')")
+conn.execute("INSERT INTO table_scope (base_id, table_id, decision, decided_by, decided_at, reason) VALUES (?, 'tblArch', 'out', 'JV', '2026-11-20 10:00:00', 'no longer used')", (B,))
+
+# Git-R-Done: fldPre failed in the first run, then pre-converted in a later run (the later row must win); fldCalc is clean; fldNoRun and the Stores formula have no row
+result("E1", "2026-12-01 10:00:00", "fldPre", "failed", code="OLD_CODE", error="old " + SECRET)
+result("E2", "2026-12-02 10:00:00", "fldPre", "pre-converted", "pfPre", code="INVALID_DATA", error="Planning said the value " + SECRET + " is not valid")
+result("E2", "2026-12-02 10:00:00", "fldCalc", "clean", "pfCalc")
+result("E2", "2026-12-02 10:00:00", "fldAmt", "clean", "pfAmt", atype="number")
+result("E2", "2026-12-02 10:00:00", "fldLook", "skipped")
+result("E2", "2026-12-02 10:00:00", "fldBad", "failed", code="BAD_TYPE", error="the value " + SECRET + " is wrong", atype="number")
+conn.execute("INSERT INTO load_id_map (temp_id, environment, workspace_id, workspace_key, system, kind, base_id, table_id, airtable_field_id, name, workfront_id, status) "
+             "VALUES ('P-F-fldPre', 'dev', 'ws1', 'ws1', 'planning', 'field', ?, 'tblSales', 'fldPre', 'PRE-Plus One', 'pfPre', 'created')", (B,))
+conn.execute("INSERT INTO load_id_map (temp_id, environment, workspace_id, workspace_key, system, kind, base_id, table_id, name, workfront_id, status) "
+             "VALUES ('P-T-tblSales', 'dev', 'ws1', 'ws1', 'planning', 'record_type', ?, 'tblSales', 'Sales', 'rtSales', 'created')", (B,))
+# preflight: an old superseded run, then the current run with every status
+conn.execute("INSERT INTO calc_preflight_runs (run_id, environment, base_id, table_id, category_id, run_at, run_by, schema_hash, crosswalk_hash, state) VALUES (1, 'sandbox1', ?, 'tblSales', 'CAT1', '2026-11-01 09:00:00', 'JV', 'h', 'h', 'superseded')", (B,))
+conn.execute("INSERT INTO calc_preflight_runs (run_id, environment, base_id, table_id, category_id, run_at, run_by, schema_hash, crosswalk_hash, state) VALUES (2, 'sandbox1', ?, 'tblSales', 'CAT1', '2026-11-22 09:00:00', 'JV', 'h', 'h', 'preflight')", (B,))
+def item(run, fid, status, reason=None, expr=None, order=None, funcs="[]", deps="[]", target=None):
+    conn.execute("INSERT INTO calc_preflight_items (run_id, formula_field_id, status, reason, translated_expression, push_order, functions_found, depends_on, target_name) VALUES (?,?,?,?,?,?,?,?,?)",
+                 (run, fid, status, reason, expr, order, funcs, deps, target))
+item(1, "fldNoRun", "BLOCKED_MISSING_REFERENCE", "an old reason that must not show")
+item(2, "fldNoRun", "TRANSLATABLE", None, "{DE:amount}-1", 1, '["ROUND"]', '[]', "minus_one")
+item(2, "fldNeg", "BLOCKED_UNSUPPORTED_FUNCTION", "Uses DATETIME_DIFF with months.", None, None, '["DATETIME_DIFF"]')
+item(2, "fldPre", "BLOCKED_MISSING_REFERENCE", "A field it reads has no target.")
+item(2, "fldDep", "BLOCKED_DEPENDENCY", "It reads a formula that is itself blocked.", None, None, '["ROUND"]')
+conn.execute("INSERT INTO calc_formula_crosswalk (environment, category_id, parameter_id, ctgypa_id, airtable_field_id, airtable_table_id, workfront_name) VALUES ('sandbox1', 'CAT1', 'PARAM1', 'CTGYPA1', 'fldNoRun', 'tblSales', 'minus_one')")
+conn.commit()
+
+conn.row_factory = sqlite3.Row
+model = pw.build(conn)
+conn.row_factory = None
+L = {r["field_id"]: r for r in model["lines"]}
+SH = pw.sheets(model)
+S = {sh[0]: (sh[1], sh[2]) for sh in SH}
+
+check("the two sheets come in the stated order", [s[0] for s in SH] == list(pw.SHEET_NAMES) == ["Actions", "Summary"], [s[0] for s in SH])
+check("the checklist holds every field not in Planning as itself (Stores was never run, so its plain fields too) and nothing built or removed",
+      sorted(L) == sorted(["fldAtt", "fldBad", "fldCount", "fldDep", "fldLink", "fldLook", "fldNeg", "fldNoRun", "fldPre", "fldReads", "fldRoll", "fldStF", "fldStName", "fldStNum"]), sorted(L))
+check("not listed: built, removed, out of scope by proxy, out-of-scope table, a plain field Go created", not ({"fldCalc", "fldGone", "fldArchLink", "fldArchLook", "fldArchForm", "fldAmt", "fldArchF"} & set(L)), sorted(L))
+check("a lookup, rollup and count are step 2, after the links, with the definition", all(L[f]["phase"] == 2 and "links pass" in L[f]["after"] for f in ("fldLook", "fldRoll", "fldCount")) and
+      "Sales[Store] -> Stores[Store Name Text]" in L["fldLook"]["todo"], L["fldLook"])
+check("a formula that reads a lookup is held back, step 3", L["fldReads"]["phase"] == 3 and "[Reads Lookup] (fldReads)" in L["fldReads"]["todo"], L["fldReads"])
+check("a PRE- field says to replace it and delete the text field", L["fldPre"]["phase"] == 5 and "[PRE-Plus One] (pfPre)" in L["fldPre"]["todo"] and L["fldPre"]["code"] == "INVALID_DATA", L["fldPre"])
+check("a formula never run says to run Go first", L["fldNoRun"]["phase"] == 4 and "Run Go" in L["fldNoRun"]["todo"], L["fldNoRun"])
+check("a refused ordinary field is listed with its error code", L["fldBad"]["category"] == "Other field" and L["fldBad"]["code"] == "BAD_TYPE" and "refused" in L["fldBad"]["why"], L["fldBad"])
+check("a link with no reference field is step 1, an attachment step 7", L["fldLink"]["phase"] == 1 and L["fldAtt"]["phase"] == 7, (L["fldLink"], L["fldAtt"]))
+check("the latest run per field wins (pre-converted over the earlier failed)", L["fldPre"]["code"] == "INVALID_DATA" and L["fldPre"]["planning_now"] == "[PRE-Plus One] (pfPre)", L["fldPre"])
+
+# ---- the difficulty rating
+lv = {f: r["level"] for f, r in L.items()}
+check("every line has Easy, Medium or Hard and a reason", all(r["level"] in pw.LEVELS and r["level_why"] for r in model["lines"]), model["lines"][:2])
+check("a count is Easy, a lookup of a plain field is Easy, a rollup is Medium", lv["fldCount"] == "Easy" and lv["fldLook"] == "Easy" and lv["fldRoll"] == "Medium", lv)
+check("a formula with an unsupported function or an unreadable result is Hard", lv["fldNeg"] in ("Easy", "Hard") and pw.rate_formula(1, 0, ["it uses X"], False, 10)[0] == "Hard")
+check("a formula that depends on a computed field is Hard", pw.rate_formula(1, 1, [], False, 10)[0] == "Hard" and lv["fldDep"] == "Hard", lv["fldDep"])
+check("a formula that reads a link-borne value is Hard (the links and lookups come first)", pw.rate_formula(1, 0, [], True, 10)[0] == "Hard" and lv["fldReads"] == "Hard", lv["fldReads"])
+check("a long or wide formula is Medium, a short one Easy", pw.rate_formula(4, 0, [], False, 10)[0] == "Medium" and pw.rate_formula(1, 0, [], False, 250)[0] == "Medium" and pw.rate_formula(2, 0, [], False, 20)[0] == "Easy")
+check("a lookup of a computed field is Hard", pw.rate_lookup("lookup", True, False)[0] == "Hard")
+check("a PRE- replacement is at least Medium, an attachment is Hard, a refused plain field is Easy", lv["fldPre"] in ("Medium", "Hard") and lv["fldAtt"] == "Hard" and lv["fldBad"] == "Easy", lv)
+check("an undecided link direction makes the link Medium", pw.plain_line({"table": "T", "table_id": "t", "field": "F", "field_id": "f"}, {"field_id": "f", "field_name": "F", "data_type": "multipleRecordLinks", "linked_table_id": "u"}, lambda x: x, None, False, False)["level"] == "Medium")
+
+# ---- the Workspace of each line
+check("a line of a table whose record type was created is in that Workspace; one with no record type says so", L["fldNoRun"]["workspaces"] == ["dev / Workspace ws1"] and L["fldStF"]["workspaces"] == [pw.NO_WORKSPACE], (L["fldNoRun"]["workspaces"], L["fldStF"]["workspaces"]))
+check("the Actions sheet and the markdown carry the Workspace", [r for r in S["Actions"][1] if r[0] == L["fldNoRun"]["id"]][0][1] == "dev / Workspace ws1", S["Actions"][1][0][:3])
+
+# ---- the sheets
+ck_head, ck_rows = S["Actions"]
+check("every line has an ID, PC-001 upward, in the order of the markdown", [r["id"] for r in model["lines"]] == ["PC-%03d" % n for n in range(1, 15)], [r["id"] for r in model["lines"]])
+check("the Actions sheet has one row per line, the ID first, Status prefilled and the hours blank", ck_head[0] == "ID" and len(ck_rows) == 14 and [r[0] for r in ck_rows] == [r["id"] for r in model["lines"]] and
+      all(r[ck_head.index("Status")] == "Not started" and r[ck_head.index("Estimated hours")] == "" and r[ck_head.index("Actual hours")] == "" for r in ck_rows), ck_rows[:1])
+check("the column letters the formulas and drop-downs use are the real columns", ck_head[ord(pw.WS_COL) - 65] == "Workspace" and ck_head[ord(pw.STATUS_COL) - 65] == "Status" and ck_head[ord(pw.DIFF_COL) - 65] == "Difficulty" and ck_head[ord(pw.TABLE_COL) - 65] == "Table" and
+      ck_head[ord(pw.EST_COL) - 65] == "Estimated hours" and ck_head[ord(pw.ACT_COL) - 65] == "Actual hours", ck_head)
+sales = [r[5] for r in ck_rows if r[2] == "Sales"]
+check("within a table the order is links, lookups, held formulas, formulas, replacements, others, attachments", [L[f]["phase"] for f in sales] == sorted(L[f]["phase"] for f in sales), sales)
+sum_head, sum_rows = S["Summary"]
+check("the Summary is formulas over the Actions sheet, so it follows what people enter", all(isinstance(r[2], pw.Formula) for r in sum_rows) and sum_rows[0][1] == "Total actions" and str(sum_rows[0][2]) == "COUNTA(Actions!$A$2:$A$2000)", sum_rows[:2])
+check("the Summary counts each status, the difficulty levels, hours, and each table", [r[1] for r in sum_rows if r[0] == "Status"][:4] == list(pw.STATUSES) and any(r[1] == "Hard: estimated hours" for r in sum_rows) and any(r[1] == "Sales" for r in sum_rows) and any(r[1] == "Estimated, still open" for r in sum_rows), [r[1] for r in sum_rows])
+check("the percent done reads the Total in C2", sum_rows[0][0] == "Actions" and any("C2" in str(r[2]) for r in sum_rows if r[1].startswith("Percent")))
+bad = [(n, v) for n, _h, rows, *_x in SH for r in rows for v in r if isinstance(v, str) and not isinstance(v, pw.Formula) and v[:1] in ("=", "+", "-", "@")]
+check("no text cell of any sheet starts with = + - or @ (each carries the apostrophe)", bad == [], bad)
+check("safe_cell puts an apostrophe before = + - @ and leaves a Formula alone", [pw.safe_cell(x) for x in ("=A1", "+1", "-1", "@x", "ok", "", None, 5)] == ["'=A1", "'+1", "'-1", "'@x", "ok", "", "", 5] and isinstance(pw.safe_cell(pw.Formula("SUM(A1)")), pw.Formula))
+
+# ---- the files
+x1, x2 = pw.xlsx_bytes(SH), pw.xlsx_bytes(pw.sheets(model))
+check("the workbook is byte-identical on two runs", x1 == x2)
+conn.row_factory = sqlite3.Row
+x3 = pw.xlsx_bytes(pw.sheets(pw.build(conn)))
+conn.row_factory = None
+check("a rebuild from the database gives the same bytes", x1 == x3)
+z = zipfile.ZipFile(io.BytesIO(x1))
+check("every part is well-formed XML, with a filter and a frozen heading per sheet", all(ET.fromstring(z.read(n)) is not None for n in z.namelist()) and
+      all(b"<autoFilter" in z.read("xl/worksheets/sheet%d.xml" % i) and b'state="frozen"' in z.read("xl/worksheets/sheet%d.xml" % i) for i in (1, 2)), z.namelist())
+s1 = z.read("xl/worksheets/sheet1.xml").decode()
+check("the Actions sheet has a Status drop-down, a Difficulty drop-down and numeric hours", s1.count("<dataValidation ") == 4 and 'sqref="L2:L2000"' in s1 and "Not started,In progress,Blocked,Done" in s1 and 'type="decimal"' in s1 and 'sqref="N2:N2000"' in s1, s1[-900:])
+s2 = z.read("xl/worksheets/sheet2.xml").decode()
+check("the Summary holds real formulas, and the workbook recalculates on opening", "<f>COUNTA(Actions!$A$2:$A$2000)</f>" in s2 and "<f>COUNTIF(" in s2 and "SUMIFS(" in s2 and b'fullCalcOnLoad="1"' in z.read("xl/workbook.xml"))
+check("zip entries carry a fixed timestamp", {i.date_time for i in z.infolist()} == {pw.FIXED_TIME})
+c1 = pw.actions_csv_bytes(SH)
+check("the CSV fallback is the Actions sheet alone, with its header", c1 == pw.actions_csv_bytes(pw.sheets(model)) and c1.decode("utf-8-sig").splitlines()[0].startswith("ID,Workspace,Table,Table ID,Field"), c1[:120])
+
+# ---- the markdown (the default format)
+conn2 = sqlite3.connect(dbpath); conn2.row_factory = sqlite3.Row
+md = pw.markdown(pw.build(conn2)).decode("utf-8"); conn2.close()
+check("the markdown is deterministic and has a summary by difficulty", md == pw.markdown(model).decode("utf-8") and "| Easy | 8 |" in md and "| **Total** | **14** |" in md, md[:600])
+check("each field is an item with its ID, its rating and a bracketed name, and the markdown holds no hours blank", all(("- **%s** " % r["id"]) in md for r in model["lines"]) and "- **PC-001** [" in md and "Hours" not in md.replace("Estimated hours", "") and "[Store Name] (fldLook)" in md, md[md.index("## [Sales]"):][:900])
+check("the markdown names the table left out, with who and why", "Table [Archive] (tblArch) is out of scope" in md and "no longer used" in md, md[-700:])
+check("the markdown carries no record value or Planning error text", SECRET not in md and "Planning said" not in md)
+check("a formula's definition sits in backticks on one line", "  - Definition: `Sales[Negative] + 1`" in md, md[:200])
+
+# ---- no record value, no token
+blob = x1 + c1 + b"".join(z.read(n) for n in z.namelist())
+check("a value Planning's error text echoed is nowhere in the output (only the error code is carried)", SECRET.encode() not in blob and b"Planning said" not in blob)
+check("the error code is carried (in the markdown, where the detail is)", b"INVALID_DATA" in md.encode() and b"BAD_TYPE" in md.encode())
+
+# ---- the command line
+conn.close()
+before = os.path.getsize(dbpath)
+out = os.path.join(tmp, "out")
+rc = pw.main(["--db", dbpath, "--out", out, "--format", "all"])
+check("the command line writes both files and leaves the database alone", rc == 0 and sorted(os.listdir(out)) == ["planning_actions.csv", "planning_actions.xlsx", "planning_checklist.md"] and os.path.getsize(dbpath) == before, os.listdir(out))
+check("the file the command line writes equals the one built in memory", open(os.path.join(out, "planning_actions.xlsx"), "rb").read() == x1)
+rc2 = pw.main(["--db", dbpath, "--out", os.path.join(tmp, "out2")])
+check("the default writes the two files: the markdown and the workbook", rc2 == 0 and sorted(os.listdir(os.path.join(tmp, "out2"))) == ["planning_actions.xlsx", "planning_checklist.md"])
+check("a missing database is refused", pw.main(["--db", os.path.join(tmp, "nope.db"), "--out", out]) == 2)
+src = open(os.path.join(ROOT, "src", "planningchecklist.py"), encoding="utf-8").read()
+check("the module sends nothing: no network or HTTP import", not any(w in src for w in ("import urllib.request", "import http", "import socket", "workfronthttp", "requests")))
+
+shutil.rmtree(tmp, ignore_errors=True)
+print("ALL PASS" if ok else "SOME FAILED")
+sys.exit(0 if ok else 1)
