@@ -3,7 +3,7 @@
 Easy / Medium / Hard rating on every line so the hand work can be scoped. Read-only: it reads the SQLite database and sends nothing to Airtable, Planning or Core. Standard library only.
 
     markdown(model)        -> bytes        the detail: one markdown document, one item per field with its ID (planning_checklist.md)
-    build(conn)            -> model        the lines, computed from what the database already holds
+    build(conn, stage, ws)  -> model        the lines, computed from what the database already holds
     sheets(model)          -> [(name, header, rows[, extra])]   Actions (one row per field, drop-downs) and Summary (formulas over Actions): the tracking workbook planning_actions.xlsx
     xlsx_bytes(sheets)     -> bytes        one .xlsx workbook (hand-written with zipfile: no library)
     actions_csv_bytes(sheets) -> bytes     the fallback: the Actions sheet alone as a CSV (planning_actions.csv)
@@ -38,13 +38,12 @@ import scopecascade as sc
 COMPUTED = ("formula", "rollup", "multipleLookupValues", "count")
 LINK_TYPE, ATTACH_TYPE = "multipleRecordLinks", "multipleAttachments"
 NO_RUN = "no run"
-NO_WORKSPACE = "Not in a Workspace yet (no record type was created for the table)"
 LEVELS = ("Easy", "Medium", "Hard")
 SHEET_NAMES = ("Actions", "Summary")
 STATUSES = ("Not started", "In progress", "Blocked", "Done")
-ACTION_HEAD = ["ID", "Workspace", "Table", "Table ID", "Field", "Field ID", "Airtable type", "Category", "Difficulty", "What to do in Workfront Planning", "Do this after", "Status", "Assigned to",
+ACTION_HEAD = ["ID", "Workspace", "Table", "Table ID", "Field", "Field ID", "Airtable type", "Category", "Phase", "Difficulty", "What to do in Workfront Planning", "Do this after", "Status", "Assigned to",
                "Estimated hours", "Actual hours", "Notes"]
-STATUS_COL, DIFF_COL, TABLE_COL, WS_COL, EST_COL, ACT_COL, LAST_ROW = "L", "I", "C", "B", "N", "O", 2000      # the Actions columns the Summary formulas and the drop-downs use
+STATUS_COL, DIFF_COL, TABLE_COL, WS_COL, EST_COL, ACT_COL, PHASE_COL, LAST_ROW = "M", "J", "C", "B", "O", "P", "I", 2000      # the Actions columns the Summary formulas and the drop-downs use
 # the order of a hand build in one table: the reference fields first (the links must exist), then what reads through them, then the rest
 PHASES = {1: "Link field", 2: "Lookup, rollup or count", 3: "Formula held back (reads a link)", 4: "Formula", 5: "Replace a PRE- field", 6: "Other field", 7: "Attachment"}
 
@@ -87,12 +86,34 @@ def _latest_results(conn):
     return best
 
 
-def _planning_names(conn):
-    """{Planning field ID: the name sent}, from the loader's ID map, so a PRE- name shows as sent."""
+def _planning_names(conn, stage, workspace_id):
+    """{Planning field ID: the name sent} in ONE Workspace, from the loader's ID map, so a PRE- name shows as sent."""
     out = {}
     if _has(conn, "load_id_map"):
-        for r in conn.execute("SELECT workfront_id, name FROM load_id_map WHERE system='planning' AND kind='field' AND status='created' AND workfront_id IS NOT NULL ORDER BY environment, workspace_key, temp_id"):
+        for r in conn.execute("SELECT workfront_id, name FROM load_id_map WHERE system='planning' AND kind='field' AND status='created' AND workfront_id IS NOT NULL "
+                              "AND environment=? AND workspace_key=? ORDER BY temp_id", (stage, workspace_id)):
             out[r[0]] = r[1]
+    return out
+
+
+def workspace_choices(conn):
+    """[(stage, workspace ID)] of every Workspace the loader created a record type in, sorted. For the command line, which has no config.json menu."""
+    if not _has(conn, "load_id_map"):
+        return []
+    return [(r[0], r[1]) for r in conn.execute("SELECT DISTINCT environment, workspace_key FROM load_id_map WHERE system='planning' AND kind='record_type' AND status='created' "
+                                                  "AND workfront_id IS NOT NULL ORDER BY environment, workspace_key")]
+
+
+def _scope_results(results, here_fields, here_tables, elsewhere_tables):
+    """The saved Git-R-Done results carry no stage or Workspace, so they are tied to ONE Workspace through the loader's ID map: a result counts when its table has a record type here and
+    either its Planning field is one of this Workspace's fields, or the table has no record type in any other Workspace (so the result can only be about this one)."""
+    out = {}
+    for fid, r in results.items():
+        t = r["table_id"]
+        if t not in here_tables:
+            continue
+        if (r.get("planning_field_id") and r["planning_field_id"] in here_fields) or t not in elsewhere_tables:
+            out[fid] = r
     return out
 
 
@@ -246,13 +267,19 @@ def _line(base, phase, why, todo, after, level, level_why, definition="", planni
     return r
 
 
+def _refs(base, d):
+    """(field reference, record type reference) as the Planning sentences write them: from the loader's ID map when the item exists in the Workspace, else the name it will be given (no ID yet)."""
+    return (base.get("pl_me") or nr.ref(d["field_name"], d["field_id"]), base.get("pl_tbl") or nr.ref(base["table"], base["table_id"]))
+
+
 def _now(name, pid):
     return nr.ref(name, pid) if name and pid else (name or "")
 
 
-def computed_line(base, d, res, definition, held, held_why, level_inputs):
+def computed_line(base, d, res, definition, held, held_why, level_inputs, pl_definition=None):
     """The checklist line of a formula, rollup, lookup or count not built as a real Planning field. `res` is its latest Git-R-Done row or None."""
-    me, tbl = nr.ref(d["field_name"], d["field_id"]), nr.ref(base["table"], base["table_id"])
+    me, tbl = _refs(base, d)
+    pdef = definition if pl_definition is None else pl_definition      # the sentences read Planning's names; the line keeps the Airtable definition beside them for the audit
     outcome = res["outcome"] if res else NO_RUN
     code = (res or {}).get("error_code") or ""
     now = _now((res or {}).get("planning_name"), (res or {}).get("planning_field_id"))
@@ -263,48 +290,47 @@ def computed_line(base, d, res, definition, held, held_why, level_inputs):
         kind = {"multipleLookupValues": "lookup", "rollup": "rollup", "count": "count"}.get(d["data_type"], d["data_type"])
         level, lw = rate_lookup(kind, level_inputs["source_computed"], False)
         return _line(base, 2, "Planning's API cannot create a %s, so it is made by hand once the links are set%s." % (kind, broken),
-                     "In %s add a %s field named %s that reads: %s.%s" % (tbl, kind, me, definition or "(no definition found: read it in Airtable)", replace),
+                     "In %s add a %s field named %s that reads: %s.%s" % (tbl, kind, me, pdef or "(no definition found: read it in Airtable)", replace),
                      "The link it goes through is set (the links pass has run for %s)." % tbl, level, lw, definition, now, code)
     level, lw = rate_formula(level_inputs["nrefs"], level_inputs["reads_computed"], level_inputs["blocked"], bool(held), level_inputs["length"])
-    todo = "In %s add a formula field named %s that does the same as: %s. Write each reference as {Planning field name}.%s" % (tbl, me, definition, replace)
+    todo = "In %s add a formula field named %s that does the same as: %s. Write each reference as {Planning field name}.%s" % (tbl, me, pdef, replace)
     if held:
         return _line(base, 3, (held_why or "It reads a value that comes through a link.") + broken, todo, "Every lookup, rollup and link it reads exists in Planning (steps 1 and 2 above).", level, lw, definition, now, code)
     if outcome == "pre-converted":
         return _line(base, 5, "Planning refused the formula type, so it was loaded as PRE- text%s%s." % (" (error %s)" % code if code else "", broken),
-                     "In %s rebuild %s as a formula field that does: %s. Check the values against Airtable, then delete the PRE- text field %s." % (tbl, me, definition, now or "that stands in for it"),
+                     "In %s rebuild %s as a formula field that does: %s. Check the values against Airtable, then delete the PRE- text field %s." % (tbl, me, pdef, now or "that stands in for it"),
                      "The fields it reads are in Planning.", raise_to(level, "Medium"), lw + "; plus the check and the delete of the PRE- field", definition, now, code)
     if outcome == "failed":
         return _line(base, 4, "Both attempts to create it were refused%s; it is not in Planning%s." % (" (error %s)" % code if code else "", broken), todo, "The fields it reads are in Planning.", level, lw, definition, now, code)
     if outcome == NO_RUN:
         return _line(base, 4, "Git-R-Done has not run for this field, so nothing was tried%s." % broken,
-                     "Run Go for %s first. If the formula is still not in Planning afterwards: add a formula field named %s that does: %s." % (tbl, me, definition), "Go has run for the table.", level, lw, definition, now, code)
+                     "In %s add a formula field named %s that does: %s. Write each reference as {Planning field name}." % (tbl, me, pdef), "The fields it reads are in Planning.", level, lw, definition, now, code)
     return _line(base, 4, "Git-R-Done did not create it%s." % broken, todo, "The fields it reads are in Planning.", level, lw, definition, now, code)
 
 
-def plain_line(base, d, tname, res, made, direction):
+def plain_line(base, d, tname, res, made, direction, pl_target=None):
     """The checklist line of an ordinary field (not a formula, rollup, lookup or count) that is not in Planning as itself, or None when it is. `made`: the loader's ID map holds a created
     Planning field for it. `direction` for a link: True decided, False undecided, None no direction data."""
     fid, dtype = d["field_id"], d["data_type"]
-    me, tbl = nr.ref(d["field_name"], fid), nr.ref(base["table"], base["table_id"])
+    me, tbl = _refs(base, d)
     if dtype == LINK_TYPE:
         if made:
             return None
         if not d.get("linked_table_id"):
             return _line(base, 1, "Airtable does not name the table this link points to, so the links pass cannot make it.", "In %s add a reference field named %s by hand, pointing to the right record type." % (tbl, me),
                          "Both record types are in Planning.", "Medium", "the target table must be worked out first")
-        target = nr.ref(tname(d["linked_table_id"]), d["linked_table_id"])
+        target = pl_target or nr.ref(tname(d["linked_table_id"]), d["linked_table_id"])
         undecided = direction is False
         return _line(base, 1, "The reference field is not in Planning yet." + (" Nobody has decided the direction of this link pair, so the links pass leaves it out." if undecided else ""),
-                     ("First decide the direction on the Link directions page, then run the links pass. " if undecided else "Run the links pass. ") +
-                     "If Planning still refuses it, add a reference field named %s in %s that points to %s (no back reference), then set its links." % (me, tbl, target),
+                     "In %s add a reference field named %s that points to %s (no back reference), then set its links." % (tbl, me, target),
                      "Both record types are in Planning and their records are loaded.", "Medium" if undecided else "Easy",
-                     "a decision on the pair is needed first" if undecided else "the links pass makes it; by hand only if refused", "links to %s" % target)
+                     "a decision on the pair is needed first" if undecided else "one reference field and its links", "links to %s" % target)
     if dtype == ATTACH_TYPE:
         return _line(base, 7, "Git-R-Done does not create or load attachment fields.", "In %s add a file or attachment field named %s, then bring the files across." % (tbl, me),
                      "The record type is in Planning.", "Hard", "the files themselves must be moved, not only the field made")
     if res is None:
-        return _line(base, 6, "Git-R-Done has not run for this field.", "Run Go for %s. If %s is still not in Planning afterwards, add it by hand as a %s field." % (tbl, me, dtype),
-                     "The record type is in Planning.", "Easy", "Go makes it; nothing by hand unless it is refused")
+        return _line(base, 6, "Git-R-Done has not run for this field.", "In %s add a %s field named %s by hand." % (tbl, dtype, me),
+                     "The record type is in Planning.", "Easy", "one field")
     code = res.get("error_code") or ""
     now = _now(res.get("planning_name"), res.get("planning_field_id"))
     if res["outcome"] == "failed":
@@ -318,35 +344,57 @@ def plain_line(base, d, tname, res, made, direction):
 
 
 # ------------------------------------------------------------------ building the model
-def build(conn):
-    """{lines, left_out: {tables, proxy, removed, merged}, counts}. Reads only."""
+def build(conn, stage, workspace_id, workspace_name=None):
+    """The checklist of ONE Workspace (a stage and its Workspace ID): {workspace, lines, no_record_type, left_tables, left}. Reads only. Another Workspace's fields never count here:
+    what dev made says nothing about uat or production."""
     saved = conn.row_factory
     conn.row_factory = sqlite3.Row
     try:
-        return _build(conn)
+        return _build(conn, stage, workspace_id or "", workspace_name)
     finally:
         conn.row_factory = saved
 
 
-def _build(conn):
-    results, planning_names = _latest_results(conn), _planning_names(conn)
-    made_fields = {r[0] for r in conn.execute("SELECT airtable_field_id FROM load_id_map WHERE system='planning' AND kind='field' AND status='created' AND workfront_id IS NOT NULL AND airtable_field_id IS NOT NULL")} \
-        if _has(conn, "load_id_map") else set()
+def _build(conn, stage, workspace_id, workspace_name=None):
+    label_ws = workspace_label(stage, workspace_id)
+    planning_names = _planning_names(conn, stage, workspace_id)
+    made_fields, here_fields, here_tables, elsewhere_tables = set(), set(), set(), set()
+    if _has(conn, "load_id_map"):
+        for r in conn.execute("SELECT kind, table_id, airtable_field_id, workfront_id, environment, workspace_key FROM load_id_map WHERE system='planning' AND status='created' AND workfront_id IS NOT NULL "
+                              "AND kind IN ('record_type', 'field')"):
+            mine = r["environment"] == stage and r["workspace_key"] == workspace_id
+            if r["kind"] == "record_type" and r["table_id"]:
+                (here_tables if mine else elsewhere_tables).add(r["table_id"])
+            elif mine:
+                here_fields.add(r["workfront_id"])
+                if r["airtable_field_id"]:
+                    made_fields.add(r["airtable_field_id"])
+    results = _scope_results(_latest_results(conn), here_fields, here_tables, elsewhere_tables)
+    rt_here, pf_here = {}, {}                              # what Planning holds in THIS Workspace: {table_id: (record type name, ID)}, {Airtable field ID: (field name, ID)}
+    if _has(conn, "load_id_map"):
+        for r in conn.execute("SELECT kind, table_id, airtable_field_id, name, workfront_id FROM load_id_map WHERE system='planning' AND status='created' AND workfront_id IS NOT NULL "
+                              "AND environment=? AND workspace_key=? AND kind IN ('record_type', 'field') ORDER BY temp_id", (stage, workspace_id)):
+            if r["kind"] == "record_type" and r["table_id"]:
+                rt_here[r["table_id"]] = (r["name"], r["workfront_id"])
+            elif r["kind"] == "field" and r["airtable_field_id"]:
+                pf_here[r["airtable_field_id"]] = (r["name"], r["workfront_id"])
+    ws_ref = "the Workspace %s" % nr.ref(workspace_name or stage, workspace_id)
+    def rt_ref(t, fallback):
+        return "the record type %s in %s" % (nr.ref(*(rt_here[t] if t in rt_here else (fallback, None))), ws_ref)
     try:
         import linkdirections as ld
         link_states = ld.field_states(conn) or {}
     except Exception:
         link_states = {}
-    workspaces = {}                                       # {table_id: sorted labels of the Workspaces its record type was created in}
-    if _has(conn, "load_id_map"):
-        for r in conn.execute("SELECT table_id, environment, workspace_id FROM load_id_map WHERE system='planning' AND kind='record_type' AND status='created' AND workfront_id IS NOT NULL "
-                              "AND table_id IS NOT NULL ORDER BY environment, workspace_key, table_id"):
-            workspaces.setdefault(r[0], set()).add(workspace_label(r[1], r[2]))
-    model = {"lines": [], "left_tables": [], "left": {"proxy": 0, "removed": 0, "merged": 0, "built": 0}}
+    model = {"workspace": {"stage": stage, "workspace_id": workspace_id, "name": workspace_name or stage, "label": label_ws, "has_record_types": bool(here_tables)}, "lines": [], "no_record_type": [],
+             "left_tables": [], "left": {"proxy": 0, "removed": 0, "merged": 0, "built": 0}}
     for base in [r[0] for r in conn.execute("SELECT DISTINCT base_id FROM airtable_tables ORDER BY base_id")]:
         cat = em.formula_catalog(conn, base)
         out, scoped, merged = sc.out_decisions(conn, base), cat.out_of_scope, em.merged_field_ids(conn, base)
         label = rf.readable_label(cat.f, cat.tables)
+        pl_fields = {i: (dict(x, field_name=pf_here[i][0]) if i in pf_here else x) for i, x in cat.f.items()}      # the same labels, in Planning's names
+        pl_tables = {t: (rt_here[t][0] if t in rt_here else n) for t, n in cat.tables.items()}
+        pl_label = rf.readable_label(pl_fields, pl_tables)
         holds_by_table = {}
 
         def holds(t, cat=cat, holds_by_table=holds_by_table):
@@ -378,7 +426,8 @@ def _build(conn):
                 model["left"]["merged"] += 1
                 continue
             res = results.get(fid)
-            base_row = {"base_id": base, "table": tname(t), "table_id": t, "field": d["field_name"], "field_id": fid, "type": d["data_type"]}
+            base_row = {"base_id": base, "table": tname(t), "table_id": t, "field": d["field_name"], "field_id": fid, "type": d["data_type"],
+                        "pl_tbl": rt_ref(t, tname(t)), "pl_me": nr.ref(*(pf_here[fid] if fid in pf_here else (d["field_name"], None)))}
             if d["data_type"] in COMPUTED:
                 if res and res["outcome"] == "clean" and d["data_type"] == "formula":
                     model["left"]["built"] += 1
@@ -392,16 +441,64 @@ def _build(conn):
                 else:
                     src = cat.f.get(d.get("source_field_id") or "")
                     inputs = {"source_computed": bool(src and src["data_type"] in COMPUTED + (LINK_TYPE,))}
-                line = computed_line(base_row, d, dict(res, planning_name=planning_names.get(res["planning_field_id"]) or res["planning_name"]) if res else None, readable_definition(d, cat, label), held, held_why, inputs)
+                line = computed_line(base_row, d, dict(res, planning_name=planning_names.get(res["planning_field_id"]) or res["planning_name"]) if res else None, readable_definition(d, cat, label), held, held_why, inputs, readable_definition(d, cat, pl_label))
             else:
-                line = plain_line(base_row, d, tname, dict(res, planning_name=planning_names.get(res["planning_field_id"]) or res["planning_name"]) if res else None, fid in made_fields, link_states.get(fid))
+                line = plain_line(base_row, d, tname, dict(res, planning_name=planning_names.get(res["planning_field_id"]) or res["planning_name"]) if res else None, fid in made_fields, link_states.get(fid),
+                              rt_ref(d["linked_table_id"], tname(d["linked_table_id"])) if d.get("linked_table_id") else None)
             if line:
-                line["workspaces"] = sorted(workspaces.get(t, ())) or [NO_WORKSPACE]
+                if d["data_type"] == "formula":
+                    line["needs"] = sorted(r for r in cat.plan(fid)["refs"] if r in cat.f)
+                elif d["data_type"] in COMPUTED:
+                    line["needs"] = sorted(x for x in (d.get("source_link_field_id"), d.get("source_field_id")) if x and x in cat.f)
+                else:
+                    line["needs"] = []
+                line["needs_table"] = d.get("linked_table_id") if d["data_type"] == LINK_TYPE else None
+                line["workspaces"] = [label_ws]
                 model["lines"].append(line)
     model["lines"].sort(key=lambda r: (_lower(r["table"]), r["table_id"], r["phase"], _lower(r["field"]), r["field_id"]))
+    seen = {}
+    for r in model["lines"]:
+        if r["table_id"] not in here_tables:
+            seen[r["table_id"]] = r["table"]
+    model["no_record_type"] = [{"table": n, "table_id": t, "fields": sum(1 for r in model["lines"] if r["table_id"] == t)} for t, n in sorted(seen.items(), key=lambda p: (_lower(p[1]), p[0]))]
     for n, r in enumerate(model["lines"], start=1):        # the same ID in the markdown and the spreadsheet: it ties an item to its row
         r["id"] = "PC-%03d" % n
+    _phases(model, here_tables)
     return model
+
+
+def _phases(model, here_tables):
+    """Dependencies BETWEEN the listed actions, by ID, and the work phase of each: Phase 1 holds the actions that need no other listed action; an action is in the phase after the latest phase
+    of what it needs, so a whole phase can be finished before the next starts. What a lookup reads, what a formula reads (a link, a lookup, a rollup, another formula, a plain field not yet
+    in Planning) counts only when that field is itself one of the listed actions: a field already in Planning needs nothing. A loop (never expected) is cut, never followed."""
+    lines = model["lines"]
+    by_field = {r["field_id"]: r for r in lines}
+    no_rt = {t["table_id"] for t in model["no_record_type"]}
+    for r in lines:
+        r["after_ids"] = sorted({by_field[n]["id"] for n in r.get("needs", ()) if n in by_field and n != r["field_id"]})
+    step, busy = {}, set()
+
+    def depth(r):
+        fid = r["field_id"]
+        if fid in step:
+            return step[fid]
+        busy.add(fid)
+        d = 1 + max([depth(by_field[n]) for n in r.get("needs", ()) if n in by_field and n != fid and n not in busy] or [0])
+        busy.discard(fid)
+        step[fid] = d
+        return d
+
+    for r in lines:
+        r["step"] = depth(r)
+        parts = []
+        if r["table_id"] in no_rt:
+            parts.append("the record type %s exists in this Workspace (it is not there yet)" % nr.ref(r["table"]))
+        if r.get("needs_table") and r["needs_table"] in {x["table_id"] for x in model["no_record_type"]}:
+            parts.append("the record type of the table it links to exists in this Workspace (it is not there yet)")
+        if r["after_ids"]:
+            names = {x["id"]: x["field"] for x in lines}
+            parts.append("these actions are Done: " + ", ".join("%s %s" % (i, nr.ref(names[i])) for i in r["after_ids"]))
+        r["after"] = "; ".join(parts) if parts else "Nothing: it can start now."
 
 
 # ------------------------------------------------------------------ the sheets
@@ -418,7 +515,7 @@ def sheets(model):
     lines = model["lines"]
     last = LAST_ROW
     rng = lambda col: "Actions!$%s$2:$%s$%d" % (col, col, last)
-    rows = [[r["id"], "; ".join(r["workspaces"]), r["table"], r["table_id"], r["field"], r["field_id"], r["type"], r["category"], r["level"], r["todo"], r["after"], STATUSES[0], "", "", "", ""] for r in lines]
+    rows = [[r["id"], "; ".join(r["workspaces"]), r["table"], r["table_id"], r["field"], r["field_id"], r["type"], r["category"], r["step"], r["level"], r["todo"], r["after"], STATUSES[0], "", "", "", ""] for r in lines]
     valid = [("%s2:%s%d" % (STATUS_COL, STATUS_COL, last), "list", STATUSES), ("%s2:%s%d" % (DIFF_COL, DIFF_COL, last), "list", LEVELS),
              ("%s2:%s%d" % (EST_COL, EST_COL, last), "decimal", None), ("%s2:%s%d" % (ACT_COL, ACT_COL, last), "decimal", None)]
     s = [["Actions", "Total actions", Formula('COUNTA(%s)' % rng("A")), ""]]
@@ -433,6 +530,10 @@ def sheets(model):
         s.append(["Difficulty", lv + ": done", Formula('COUNTIFS(%s,"%s",%s,"Done")' % (rng(DIFF_COL), lv, rng(STATUS_COL))), ""])
         s.append(["Difficulty", lv + ": estimated hours", Formula('SUMIFS(%s,%s,"%s")' % (rng(EST_COL), rng(DIFF_COL), lv)), ""])
         s.append(["Difficulty", lv + ": actual hours", Formula('SUMIFS(%s,%s,"%s")' % (rng(ACT_COL), rng(DIFF_COL), lv)), ""])
+    for ph in range(1, max([r["step"] for r in lines] or [0]) + 1):
+        s.append(["By phase", "Phase %d" % ph, Formula("COUNTIF(%s,%d)" % (rng(PHASE_COL), ph)), "finish every action of a phase before starting the next"])
+        s.append(["By phase", "Phase %d: done" % ph, Formula('COUNTIFS(%s,%d,%s,"Done")' % (rng(PHASE_COL), ph, rng(STATUS_COL))), ""])
+        s.append(["By phase", "Phase %d: estimated hours" % ph, Formula("SUMIFS(%s,%s,%d)" % (rng(EST_COL), rng(PHASE_COL), ph)), ""])
     for tn, ti in sorted({(r["table"], r["table_id"]) for r in lines}, key=lambda p: (_lower(p[0]), p[1])):
         cond = '%s,"%s"' % (rng(TABLE_COL), tn.replace('"', '""'))
         s.append(["By table", tn, Formula("COUNTIF(%s)" % cond), ""])
@@ -458,7 +559,9 @@ def markdown(model):
     """The checklist as one markdown document: a summary, then one section per table with a checkbox item per field, in the order to do them. Each item carries its ID (the same ID is the row in the tracking spreadsheet), its rating, why, what to do,
     what must come first and the definition. Names are bracketed (namedrefs). Deterministic."""
     lines = model["lines"]
-    out = ["# Planning checklist", "",
+    ws = model["workspace"]
+    out = ["# Planning checklist: %s" % ws["label"], "",
+           "This list is for ONE Workspace only: %s. What another stage's Workspace holds is not counted." % ws["label"],
            "Every field the build did not create in Workfront Planning as itself, why, and what to do by hand. Read from the saved database only: nothing was sent to Airtable, Planning or Core.",
            "The Easy / Medium / Hard rating is a provisional rule that counts steps, not hours: Easy is a single click or a short formula over plain fields, Medium is a rollup, a long formula or a decision first, "
            "Hard is anything that depends on fields that must be built first, or on moving files.", "",
@@ -472,11 +575,14 @@ def markdown(model):
     for tn, ti in tables:
         mine = [r for r in lines if r["table_id"] == ti]
         out.append("| %s | %s | %d |" % (nr.ref(tn, ti), " | ".join(str(sum(1 for r in mine if r["level"] == lv)) for lv in LEVELS), len(mine)))
-    out += ["", "| Workspace | Easy | Medium | Hard | Total |", "|---|---|---|---|---|"]
-    for w in sorted({w for r in lines for w in r["workspaces"]}):
-        mine = [r for r in lines if w in r["workspaces"]]
-        out.append("| %s | %s | %d |" % (w, " | ".join(str(sum(1 for r in mine if r["level"] == lv)) for lv in LEVELS), len(mine)))
+    out += ["", "## Work in phases", "", "Finish every action of a phase before starting the next one: an action in a later phase needs something from an earlier phase (its \"Do this after\" lists the IDs). "
+            "Inside a phase the actions can be done in any order, and by different people.", ""]
+    for ph in range(1, max([r["step"] for r in lines] or [0]) + 1):
+        mine = [r for r in lines if r["step"] == ph]
+        out.append("- **Phase %d** (%d action(s)): %s" % (ph, len(mine), ", ".join("%s %s" % (r["id"], nr.ref(r["field"])) for r in mine)))
     out += ["", "### Left out of this list", ""]
+    for nt in model["no_record_type"]:
+        out.append("- Table %s has no record type in this Workspace yet, so its %d field(s) are all listed below: run Git-R-Done for it in this stage first." % (nr.ref(nt["table"], nt["table_id"]), nt["fields"]))
     for ex in model["left_tables"]:
         out.append("- Table %s is out of scope (%d field(s)): %s" % (nr.ref(ex["table"], ex["table_id"]), ex["fields"], ex["decision"]))
     left = model["left"]
@@ -485,13 +591,13 @@ def markdown(model):
             "- %d field(s) were merged into another field by a consolidation group." % left["merged"],
             "- %d formula(s) are already in Planning as real formulas." % left["built"], ""]
     for tn, ti in tables:
-        out += ["## %s" % nr.ref(tn, ti), "", "Workspace: %s" % "; ".join(next(x["workspaces"] for x in lines if x["table_id"] == ti)), ""]
+        out += ["## %s" % nr.ref(tn, ti), "", "Workspace: %s" % ws["label"], ""]
         phase = None
         for r in [x for x in lines if x["table_id"] == ti]:
             if r["phase"] != phase:
                 phase = r["phase"]
                 out += ["### %s" % r["category"], ""]
-            out.append("- **%s** %s (%s) - **%s**" % (r["id"], nr.ref(r["field"], r["field_id"]), r["type"], r["level"]))
+            out.append("- **%s** %s (%s) - **%s** - Phase %d" % (r["id"], nr.ref(r["field"], r["field_id"]), r["type"], r["level"], r["step"]))
             out.append("  - Why not created: %s" % _md(r["why"]))
             out.append("  - To do: %s" % _md(r["todo"]))
             if r["after"]:
@@ -509,25 +615,34 @@ def markdown(model):
 
 def page_data(model):
     """The model as the Manual steps page shows it: every line (IDs, names, types, category, rating, sentences, definition, error code) and what is left out. No value, no token."""
-    keys = ("id", "workspaces", "table", "table_id", "field", "field_id", "type", "category", "level", "level_why", "why", "todo", "after", "definition", "planning_now", "code")
-    return {"lines": [{k: r[k] for k in keys} for r in model["lines"]], "left_tables": model["left_tables"], "left": model["left"]}
+    keys = ("id", "step", "after_ids", "workspaces", "table", "table_id", "field", "field_id", "type", "category", "level", "level_why", "why", "todo", "after", "definition", "planning_now", "code")
+    return {"workspace": model["workspace"], "lines": [{k: r[k] for k in keys} for r in model["lines"]], "no_record_type": model["no_record_type"], "left_tables": model["left_tables"], "left": model["left"]}
 
 
-def files(conn, fmt="md"):
+def file_stem(model):
+    """'dev_ws123': the stage and Workspace in every file name, so two Workspaces' files never mix."""
+    w = model["workspace"]
+    return re.sub(r"[^A-Za-z0-9]+", "", w["stage"]) + "_" + (re.sub(r"[^A-Za-z0-9]+", "", w["workspace_id"]) or "noworkspace")
+
+
+def files(conn, stage, workspace_id, fmt="md", workspace_name=None):
     """(bytes, content type, file name) for a connection. 'md' is the detailed markdown, 'xlsx' the tracking workbook (Actions and Summary), 'csv' the Actions sheet alone."""
-    model = build(conn)
+    model = build(conn, stage, workspace_id, workspace_name)
+    stem = file_stem(model)
     if fmt == "md":
-        return markdown(model), "text/markdown; charset=utf-8", "planning_checklist.md"
+        return markdown(model), "text/markdown; charset=utf-8", "planning_checklist_%s.md" % stem
     sh = sheets(model)
     if fmt == "csv":
-        return actions_csv_bytes(sh), "text/csv; charset=utf-8", "planning_actions.csv"
-    return xlsx_bytes(sh), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "planning_actions.xlsx"
+        return actions_csv_bytes(sh), "text/csv; charset=utf-8", "planning_actions_%s.csv" % stem
+    return xlsx_bytes(sh), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "planning_actions_%s.xlsx" % stem
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Write the Planning checklist (read-only: nothing is sent to Airtable, Planning or Core).")
     ap.add_argument("--db", required=True, help="path of the SQLite database")
     ap.add_argument("--out", required=True, help="folder to write the file(s) in (created if missing)")
+    ap.add_argument("--stage", help="the Planning stage (dev, uat or production) whose Workspace to list; one Workspace at a time")
+    ap.add_argument("--workspace", help="the Planning Workspace ID; may be left out when the database holds only one Workspace for the stage")
     ap.add_argument("--format", choices=("both", "md", "xlsx", "csv", "all"), default="both", help="both (default: the markdown and the xlsx), md, xlsx, csv (the Actions sheet alone) or all")
     a = ap.parse_args(argv)
     path = os.path.abspath(a.db)
@@ -536,18 +651,25 @@ def main(argv=None):
         return 2
     conn = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(path.replace("\\", "/")), uri=True)
     try:
-        model = build(conn)
+        choices = workspace_choices(conn)
+        stage = (a.stage or "").strip().lower()
+        ws = (a.workspace or "").strip()
+        if not stage or (not ws and len([c for c in choices if c[0] == stage]) != 1):
+            print("Name the Workspace: --stage and --workspace. The database holds record types in: %s" % ("; ".join("%s / %s" % c for c in choices) or "none yet"), file=sys.stderr)
+            return 2
+        ws = ws or [c[1] for c in choices if c[0] == stage][0]
+        model = build(conn, stage, ws)
         sh = sheets(model)
     finally:
         conn.close()
     os.makedirs(a.out, exist_ok=True)
     written = []
     if a.format in ("both", "md", "all"):
-        written.append(("planning_checklist.md", markdown(model)))
+        written.append(("planning_checklist_%s.md" % file_stem(model), markdown(model)))
     if a.format in ("both", "xlsx", "all"):
-        written.append(("planning_actions.xlsx", xlsx_bytes(sh)))
+        written.append(("planning_actions_%s.xlsx" % file_stem(model), xlsx_bytes(sh)))
     if a.format in ("csv", "all"):
-        written.append(("planning_actions.csv", actions_csv_bytes(sh)))
+        written.append(("planning_actions_%s.csv" % file_stem(model), actions_csv_bytes(sh)))
     for name, data in written:
         with open(os.path.join(a.out, name), "wb") as f:
             f.write(data)
