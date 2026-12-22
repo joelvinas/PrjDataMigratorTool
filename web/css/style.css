@@ -192,6 +192,7 @@ th.sortable.sorted-desc::after { content: " BC"; font-size: 0.7em; }
 .tablewin.fit { width: fit-content; max-width: 100%; }
 .tablewin.fit table.grid { min-width: 0; }
 .tablewin table.grid th { z-index: 2; }
+tr.band td { background: #e3e9f5; font-weight: 600; }
 .tablewin table.grid td.hold input, .tablewin table.grid td input[type=text] { position: static; }
 #linkTable td { padding: 12px 10px; line-height: 1.55; }
 #linkTable td.stack button { display: block; margin: 0 0 6px; }

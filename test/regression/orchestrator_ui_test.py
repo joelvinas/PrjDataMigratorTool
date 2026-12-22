@@ -57,8 +57,8 @@ try:
         pg.wait_for_function("document.getElementById('dbBadge').textContent.includes('connected')")
         pg.wait_for_function("document.getElementById('wsId').textContent.trim() === 'wsDev'")
         nav = pg.eval_on_selector_all("#sidenav .nav-label", "es => es.map(e => e.textContent)")
-        check("the page is in the navigation directly after Git-R-Done and before Migration reports, marked current",
-              nav.index("Run everything") == nav.index("\U0001F6A8 Git-R-Done") + 1 and nav[nav.index("Run everything") + 1] == "Migration reports"
+        check("the page is in the navigation directly after Git-R-Done, then Manual next steps, then Migration reports, marked current",
+              nav.index("Run everything") == nav.index("\U0001F6A8 Git-R-Done") + 1 and nav[nav.index("Run everything") + 1] == "Manual next steps" and nav[nav.index("Run everything") + 2] == "Migration reports"
               and pg.inner_text("#sidenav a.current .nav-label") == "Run everything", nav)
         check("opening the page sent nothing to Workfront", fake.reqs == [] and not starts())
         check("the round cap is shown", pg.inner_text("#roundCap") == "5")

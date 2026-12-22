@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manual next steps - Migration Control Plane</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body data-page="manualnextsteps">
+<header class="topbar">
+  <h1>Airtable &rarr; Workfront Planning: migration control plane</h1>
+  <div class="badges">
+    <span id="tokenBadge" class="badge">Token: checking...</span>
+    <span id="dbBadge" class="badge">Database: not connected</span>
+  </div>
+</header>
+<div class="shell">
+<nav id="sidenav" class="sidenav" aria-label="Pages"></nav>
+<div class="content">
+<div id="setupBanner" class="banner error" hidden></div>
+<div id="globalError" class="banner error" hidden></div>
+<div id="dbNotice" class="banner warn" hidden>No database is connected. <a href="/setup">Connect one on Setup</a> first; this page needs it.</div>
+<main>
+<section class="card context" id="ctxCard">
+  <h2>Manual next steps</h2>
+  <div class="row" id="downloads">
+    <a id="dlMd" href="/api/planning/checklist?format=md" download="planning_checklist.md">Download planning_checklist.md</a>
+    <a id="dlXlsx" href="/api/planning/checklist?format=xlsx" download="planning_actions.xlsx">Download planning_actions.xlsx</a>
+    <a id="dlCsv" href="/api/planning/checklist?format=csv" download="planning_actions.csv">or the actions as CSV</a>
+    <button id="btnList" type="button" disabled>Read the database again</button>
+  </div>
+  <p class="hint"><strong>The markdown</strong> is for reading: for every action, why it was not created, what to do, what must come first, the definition and why it got its rating. <strong>The workbook</strong> is for tracking: one row per action with the same ID, a Status drop-down, Assigned to, Estimated and Actual hours, and a Summary sheet that totals them. The same files can be made without the website: <code>python src/planningchecklist.py --db &lt;path&gt; --out &lt;folder&gt;</code>.</p>
+  <p class="hint">What the build did <strong>not</strong> create in Workfront Planning, why, and what a person does by hand next: lookups, rollups and counts (Planning's API cannot create them), formulas held back, refused or loaded as PRE- text, link fields still without a reference field, attachments, and any other field Go was refused or has not tried. Each action has an <strong>Easy, Medium or Hard</strong> rating, a provisional rule that counts steps, not hours.</p>
+  <p class="hint">The list loads by itself from the <strong>results the earlier runs saved in the database</strong>. It needs no Git-R-Done or Run everything to be running, and nothing is sent to Airtable, Planning or Core. It holds names, IDs, types, formula text, reasons and error codes, never a record value. Tables set out of scope, fields out of scope by proxy, removed fields and merged fields are named, never dropped silently.</p>
+  <div id="pageMessage" class="msg" aria-live="polite"></div>
+</section>
+
+<section class="card" id="sumCard" hidden aria-live="polite">
+  <h2>Remaining by Workspace</h2>
+  <div id="sumMsg" class="msg"></div>
+  <div class="tablewin fit" id="sumWin"><table id="sumGrid" class="grid compact">
+    <thead><tr><th data-sort="text">Workspace</th><th data-sort="num">Easy</th><th data-sort="num">Medium</th><th data-sort="num">Hard</th><th data-sort="num">Total</th></tr></thead><tbody></tbody>
+  </table></div>
+  <h3>Left out of this list</h3>
+  <ul id="leftList" class="hint"></ul>
+</section>
+
+<section class="card" id="listCard" hidden aria-live="polite">
+  <h2>Fields still to create in Planning</h2>
+  <div class="formgrid">
+    <label for="fTable">Table</label>
+    <div class="cell"><select id="fTable"><option value="">(all)</option></select></div>
+    <label for="fCat">Category</label>
+    <div class="cell"><select id="fCat"><option value="">(all)</option></select></div>
+    <label for="fLevel">Difficulty</label>
+    <div class="cell"><select id="fLevel"><option value="">(all)</option><option>Easy</option><option>Medium</option><option>Hard</option></select> <span id="shown" class="hint" aria-live="polite"></span></div>
+  </div>
+  <div class="tablewin" id="listWin"><table id="listGrid" class="grid compact">
+    <thead><tr><th>ID</th><th>Table</th><th>Field</th><th>Category</th><th>Difficulty</th><th>Why it was not created</th><th>What to do in Planning</th><th>Do this after</th><th>Why this rating</th></tr></thead><tbody></tbody>
+  </table></div>
+</section>
+</main>
+</div>
+</div>
+<script src="/common.js"></script>
+<script src="/manualnextsteps.js"></script>
+</body>
+</html>

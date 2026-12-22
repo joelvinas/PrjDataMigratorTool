@@ -41,6 +41,7 @@ import draftmigrations
 import fieldcompare as names_compare
 import fieldlength
 import fieldwriters
+import planningchecklist
 import postmantests
 import sandboxplan
 import linkdirections as ld
@@ -7234,6 +7235,26 @@ def api_prune_recalc_csv(q):
 
 
 # --------------------------------------------------------------------------
+# Planning checklist (the Manual next steps page /manualnextsteps and a download; src/planningchecklist.py builds it): every field the build did not create in Planning as itself, why, what a person does
+# by hand there, and an Easy / Medium / Hard rating per line. READ-ONLY: it reads the database and sends nothing to Airtable, Planning or Core. Names, IDs, types, formula text,
+# reasons and error codes only: never a record value, a token or Planning's error text.
+# --------------------------------------------------------------------------
+def api_planning_checklist(q):
+    fmt = (q.get("format") or ["md"])[0]
+    if fmt not in ("md", "xlsx", "csv"):
+        raise AppError("The format is md (the detail), xlsx (the tracking workbook) or csv (its Actions sheet).")
+    with db() as conn:
+        data, ctype, name = planningchecklist.files(conn, fmt)
+    return (data, ctype, {"Content-Disposition": 'attachment; filename="%s"' % name})
+
+
+def api_manualnextsteps_list(_q=None):
+    """The Manual steps page: the checklist lines and what is left out, as JSON. Read-only; names, IDs, types, definitions, reasons and error codes only."""
+    with db() as conn:
+        return planningchecklist.page_data(planningchecklist.build(conn))
+
+
+# --------------------------------------------------------------------------
 # Run everything (/runall): every in-scope table of one base into the Workspace of one Planning stage, in rounds, until nothing more can be done (src/orchestrator.py does the work;
 # this is the HTTP and job layer). It reuses Git-R-Done's two steps and never flushes, resets, forgets, deletes a record type or decides a link direction. Production is refused
 # for now. One run at a time, and never while a Git-R-Done, Load a table or re-key job is going (those refuse to start while a run is going). The log is the action log of
@@ -8503,7 +8524,7 @@ HTML ="text/html; charset=utf-8"
 JS = "application/javascript; charset=utf-8"
 # Fixed list: a request path maps to one named file under web/ (pages/, js/, css/). Nothing from the request is ever joined into a file path.
 STATIC = {"/": ("pages/setup.html", HTML), "/setup": ("pages/setup.html", HTML),
-          "/stage1": ("pages/stage1.html", HTML), "/stage2": ("pages/stage2.html", HTML), "/stage3": ("pages/stage3.html", HTML), "/names": ("pages/names.html", HTML), "/datatypes": ("pages/datatypes.html", HTML), "/lookups": ("pages/lookups.html", HTML), "/postman": ("pages/postman.html", HTML), "/load": ("pages/load.html", HTML), "/loadtable": ("pages/loadtable.html", HTML), "/emergency": ("pages/emergency.html", HTML), "/runall": ("pages/runall.html", HTML), "/rekey": ("pages/rekey.html", HTML), "/fieldselect": ("pages/fieldselect.html", HTML), "/reports": ("pages/reports.html", HTML), "/corefields": ("pages/corefields.html", HTML), "/extractcsv": ("pages/extractcsv.html", HTML),
+          "/stage1": ("pages/stage1.html", HTML), "/stage2": ("pages/stage2.html", HTML), "/stage3": ("pages/stage3.html", HTML), "/names": ("pages/names.html", HTML), "/datatypes": ("pages/datatypes.html", HTML), "/lookups": ("pages/lookups.html", HTML), "/postman": ("pages/postman.html", HTML), "/load": ("pages/load.html", HTML), "/loadtable": ("pages/loadtable.html", HTML), "/emergency": ("pages/emergency.html", HTML), "/runall": ("pages/runall.html", HTML), "/manualnextsteps": ("pages/manualnextsteps.html", HTML), "/manualnextsteps.js": ("js/manualnextsteps.js", JS), "/rekey": ("pages/rekey.html", HTML), "/fieldselect": ("pages/fieldselect.html", HTML), "/reports": ("pages/reports.html", HTML), "/corefields": ("pages/corefields.html", HTML), "/extractcsv": ("pages/extractcsv.html", HTML),
           "/log": ("pages/log.html", HTML),
           "/calcfields": ("pages/calcfields.html", HTML), "/calcfields.js": ("js/calcfields.js", JS),
           "/style.css": ("css/style.css", "text/css; charset=utf-8"),
@@ -8532,7 +8553,7 @@ GET_ROUTES = {"/api/status": api_status, "/api/fieldselect/setup": api_fieldsele
               "/api/corefields/setup": api_corefields_setup, "/api/corefields/state": api_corefields_state, "/api/corefields/template.csv": api_corefields_template,
               "/api/corefields/crosswalk.csv": api_corefields_crosswalk, "/api/corefields/report": api_corefields_report,
               "/api/calcfields/setup": api_calcfields_setup, "/api/calcfields/forms/template.csv": api_calcfields_forms_template, "/api/calcfields/push/status": api_calcfields_push_status, "/api/calcfields/runs": api_calcfields_runs, "/api/calcfields/report": api_calcfields_report, "/api/calcfields/report.csv": api_calcfields_report_csv,
-              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/failures": api_emergency_failures, "/api/emergency/link-failures": api_emergency_link_failures, "/api/emergency/report": api_emergency_report, "/api/prune/setup": api_prune_setup, "/api/prune/report": api_prune_report, "/api/prune/recalc.csv": api_prune_recalc_csv, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
+              "/api/emergency/setup": api_emergency_setup, "/api/emergency/status": api_emergency_status, "/api/emergency/formulas": api_emergency_formulas, "/api/emergency/revisit": api_emergency_revisit, "/api/emergency/failures": api_emergency_failures, "/api/emergency/link-failures": api_emergency_link_failures, "/api/emergency/report": api_emergency_report, "/api/prune/setup": api_prune_setup, "/api/prune/report": api_prune_report, "/api/prune/recalc.csv": api_prune_recalc_csv, "/api/planning/checklist": api_planning_checklist, "/api/manualnextsteps/list": api_manualnextsteps_list, "/api/runall/setup": api_runall_setup, "/api/runall/plan": api_runall_plan, "/api/runall/status": api_runall_status, "/api/runall/report": api_runall_report, "/api/rekey/setup": api_rekey_setup, "/api/rekey/status": api_rekey_status, "/api/rekey/report": api_rekey_report,
               "/api/reports/setup": api_reports_setup, "/api/reports/overview.html": api_reports_overview, "/api/reports/bundle.zip": api_reports_bundle}
 POST_ROUTES = {"/api/db/connect": api_db_connect, "/api/db/create": api_db_create, "/api/db/update": api_db_update,
                "/api/schema/ingest": api_schema_ingest, "/api/schema/discard": api_schema_discard, "/api/depgraph/recompute": api_depgraph_recompute, "/api/links/directions/sync": api_link_directions_sync, "/api/records/register": api_records_register, "/api/core/object-type": api_core_object_type, "/api/core/parent": api_core_parent, "/api/field-writers/decide": api_field_writers_decide, "/api/field-writers/validate": api_field_writers_validate, "/api/links/directions/decide": api_link_directions_decide,
